@@ -1,41 +1,44 @@
-import 'package:flutter/material.dart';
+import 'package:car_main/database/database.dart';
+import 'package:car_main/main.dart';
 import 'package:car_main/models/componente.dart';
 import 'package:car_main/models/enums.dart';
 import 'package:car_main/models/plan_mantenimiento.dart';
 import 'package:car_main/models/vehiculo.dart';
+import 'package:car_main/providers/providers.dart';
+import 'package:car_main/providers/sesiones_providers.dart';
 import 'package:car_main/screens/detalle_vehiculo/detalle_vehiculo_screen.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:car_main/screens/garage/garaje_sidebar.dart';
+import 'package:drift/native.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'package:car_main/main.dart';
-import 'package:car_main/providers/providers.dart';
-
 void main() {
-  testWidgets('App renders dashboard', (WidgetTester tester) async {
+  testWidgets('App renders initial shell', (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
 
     await tester.pumpWidget(ProviderScope(
       overrides: [
         sharedPreferencesProvider.overrideWithValue(prefs),
-        // El indicador de conexión probea /api/health contra la URL
-        // configurada — en el test no debe tocar la red.
+        databaseProvider.overrideWithValue(db),
         conexionServidorProvider.overrideWith((ref) => Future.value(true)),
       ],
       child: const CarMainApp(),
     ));
 
-    // Debe mostrar el título CarMain en la AppBar.
     expect(find.text('CarMain'), findsOneWidget);
   });
 
-  testWidgets('Dashboard renders vehicle card with formatted km and overdue pill',
+  testWidgets('Abre directamente el último vehículo activo con km y estado',
       (WidgetTester tester) async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({'vehiculo_activo_id': 'v-2'});
     final prefs = await SharedPreferences.getInstance();
 
-    final vehiculoPrueba = Vehiculo(
+    final vehiculo1 = Vehiculo(
       id: 'v-1',
       propietarioId: 'local',
       marca: 'Toyota',
@@ -53,7 +56,25 @@ void main() {
       kilometrajeActual: 125000,
     );
 
-    final planPrueba = PlanMantenimiento(
+    final vehiculo2 = Vehiculo(
+      id: 'v-2',
+      propietarioId: 'local',
+      marca: 'Mazda',
+      modelo: 'MX-5',
+      anio: 2001,
+      drivetrain: Drivetrain.rwd,
+      motor: const Motor(
+        codigo: 'BP-4W',
+        tipoCombustible: TipoCombustible.gasolina,
+      ),
+      transmision: const Transmision(
+        codigo: '6MT',
+        tipo: TipoTransmision.manual,
+      ),
+      kilometrajeActual: 84000,
+    );
+
+    final planV1 = PlanMantenimiento(
       id: 'p-1',
       vehiculoId: 'v-1',
       version: 1,
@@ -65,7 +86,24 @@ void main() {
           descripcion: 'Aceite de motor',
           componenteAplica: TipoComponente.motor,
           intervaloKm: 10000,
-          ultimaVezKm: 100000, // 25.000 km transcurridos -> vencido
+          ultimaVezKm: 100000, // vencido
+        ),
+      ],
+    );
+
+    final planV2 = PlanMantenimiento(
+      id: 'p-2',
+      vehiculoId: 'v-2',
+      version: 1,
+      fechaGeneracion: DateTime(2026),
+      items: const [
+        ItemMantenimiento(
+          id: 'i-2',
+          categoria: CategoriaMantenimiento.motor,
+          descripcion: 'Aceite de motor',
+          componenteAplica: TipoComponente.motor,
+          intervaloKm: 10000,
+          ultimaVezKm: 83000, // al día
         ),
       ],
     );
@@ -74,19 +112,45 @@ void main() {
       overrides: [
         sharedPreferencesProvider.overrideWithValue(prefs),
         conexionServidorProvider.overrideWith((ref) => Future.value(true)),
-        vehiculosProvider.overrideWith((ref) => Future.value([vehiculoPrueba])),
-        planProvider('v-1').overrideWith((ref) => Future.value(planPrueba)),
+        vehiculosProvider.overrideWith((ref) => Future.value([vehiculo1, vehiculo2])),
+        planProvider('v-1').overrideWith((ref) => Future.value(planV1)),
+        planProvider('v-2').overrideWith((ref) => Future.value(planV2)),
+        registrosProvider('v-1').overrideWith((ref) => Future.value([])),
+        registrosProvider('v-2').overrideWith((ref) => Future.value([])),
+        kmPorDiaProvider('v-1').overrideWith((ref) => Future.value(null)),
+        kmPorDiaProvider('v-2').overrideWith((ref) => Future.value(null)),
+        propuestasPendientesProvider('v-1').overrideWith((ref) => Future.value([])),
+        propuestasPendientesProvider('v-2').overrideWith((ref) => Future.value([])),
       ],
       child: const CarMainApp(),
     ));
 
     await tester.pumpAndSettle();
 
-    // Nombre completo del auto
-    expect(find.text('Toyota Supra'), findsOneWidget);
-    // Kilometraje con formato unificado con punto y unidad
+    // Entra directo al último vehículo activo (v-2: Mazda MX-5)
+    expect(find.text('Mazda MX-5 2001'), findsOneWidget);
+    expect(find.text('84.000 km'), findsOneWidget);
+    expect(find.text('Todo al día'), findsOneWidget);
+
+    // Abrir el menú lateral de garaje (~88% de pantalla)
+    await tester.tap(find.text('Garaje (2)'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(GarajeSidebar), findsOneWidget);
+    expect(find.text('Mi Garaje'), findsOneWidget);
+
+    // Seleccionar Toyota Supra en el menú lateral
+    await tester.tap(
+      find.descendant(
+        of: find.byType(GarajeSidebar),
+        matching: find.text('Toyota Supra'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Ahora la vista principal muestra Toyota Supra con su estado vencido
+    expect(find.text('Toyota Supra 1997'), findsOneWidget);
     expect(find.text('125.000 km'), findsOneWidget);
-    // Pill de mantenimiento vencido
     expect(find.text('1 vencido'), findsOneWidget);
   });
 
@@ -149,12 +213,15 @@ void main() {
 
     await tester.pumpWidget(ProviderScope(
       overrides: [
+        vehiculosProvider.overrideWith((ref) => Future.value([vehiculoSwap])),
         vehiculoProvider('v-swap')
             .overrideWith((ref) => Future.value(vehiculoSwap)),
         planProvider('v-swap')
             .overrideWith((ref) => Future.value(planConAlertas)),
         registrosProvider('v-swap').overrideWith((ref) => Future.value([])),
         kmPorDiaProvider('v-swap').overrideWith((ref) => Future.value(35.0)),
+        propuestasPendientesProvider('v-swap')
+            .overrideWith((ref) => Future.value([])),
       ],
       child: const MaterialApp(
         home: DetalleVehiculoScreen(vehiculoId: 'v-swap'),
@@ -163,29 +230,27 @@ void main() {
 
     await tester.pumpAndSettle();
 
-    // Sección de Finanzas y Pasaporte Digital
+    // Sección de Finanzas y Pasaporte Digital en Resumen
     expect(find.text('Finanzas y Pasaporte Digital'), findsOneWidget);
 
-    // Scroll para ver la sección de alertas de swap
-    await tester.drag(find.byType(ListView), const Offset(0, -300));
+    // Scroll para ver la sección de alertas de swap en Resumen
+    await tester.drag(find.byType(ListView), const Offset(0, -350));
     await tester.pumpAndSettle();
 
-    // Título de la tarjeta de alertas
     expect(find.text('Ingeniería del Swap y Puntos Críticos'), findsOneWidget);
-    // Badge de conteo
     expect(find.text('1 riesgo alto'), findsOneWidget);
-    // Título y diagnóstico de la alerta
     expect(find.text('Sobrecarga de par torsional'), findsOneWidget);
     expect(
-        find.text(
-            'Upgrade sugerido: Upgrade a diferencial Torsen de 7" o 8".'),
-        findsOneWidget);
+      find.text('Upgrade sugerido: Upgrade a diferencial Torsen de 7" o 8".'),
+      findsOneWidget,
+    );
 
-    // Scroll para ver la sección del plan y sus ítems de vigilancia
-    await tester.drag(find.byType(ListView), const Offset(0, -400));
+    // Cambiar al tab Plan para ver ítems de vigilancia
+    await tester.drag(find.byType(ListView), const Offset(0, 350));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Plan (1)'));
     await tester.pumpAndSettle();
 
-    // Badge "Swap" en el ítem de vigilancia preventiva
     expect(find.text('Tapón magnético en caja y diferencial'), findsOneWidget);
     expect(find.text('Swap'), findsWidgets);
   });

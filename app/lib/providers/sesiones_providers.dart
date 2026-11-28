@@ -86,6 +86,7 @@ final aceptarPropuestaProvider =
 
   ref.invalidate(propuestasPendientesProvider(args.propuesta.vehiculoId));
   ref.invalidate(registrosProvider(args.propuesta.vehiculoId));
+  ref.invalidate(allPlanesMapProvider);
   ref.invalidate(planProvider(args.propuesta.vehiculoId));
   ref.invalidate(vehiculoProvider(args.propuesta.vehiculoId));
   ref.invalidate(kmPorDiaProvider(args.propuesta.vehiculoId));

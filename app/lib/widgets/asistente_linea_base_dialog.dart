@@ -125,6 +125,7 @@ class _AsistenteLineaBaseDialogState
     final nuevoPlan = widget.plan.copyWith(items: itemsActualizados);
     await ref.read(repositoryProvider).savePlan(nuevoPlan);
 
+    ref.invalidate(allPlanesMapProvider);
     ref.invalidate(planProvider(widget.vehiculo.id));
     ref.invalidate(analiticaVehiculoProvider(widget.vehiculo.id));
     ref.invalidate(vehiculosProvider);

@@ -53,6 +53,7 @@ dependencies:
   share_plus: ^10.1.4
   qr_flutter: ^4.1.0
   image_picker: ^1.2.4
+  cached_network_image: ^4.0.7
 
 dev_dependencies:
   flutter_test:

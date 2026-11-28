@@ -10,7 +10,9 @@ import '../../models/enums.dart';
 import '../../models/motorizacion.dart';
 import '../../models/vehiculo.dart';
 import '../../providers/providers.dart';
+import '../../theme/ios_theme.dart';
 import '../../utils/formato.dart';
+import '../../widgets/ios_components.dart';
 
 /// Pantalla "Crear Vehículo".
 ///
@@ -1291,8 +1293,7 @@ class _CrearVehiculoScreenState extends ConsumerState<CrearVehiculoScreen> {
   }
 }
 
-/// Tarjeta para agrupar secciones del formulario con un encabezado con icono,
-/// título y subtítulo, dando orden visual al configurador del vehículo.
+/// Tarjeta agrupada estilo iOS para secciones del configurador del vehículo.
 class _FormSectionCard extends StatelessWidget {
   const _FormSectionCard({
     required this.icon,
@@ -1309,54 +1310,55 @@ class _FormSectionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final cs = theme.colorScheme;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Container(
-                  width: 36,
-                  height: 36,
-                  decoration: BoxDecoration(
-                    color: cs.primaryContainer,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Icon(icon, size: 20, color: cs.onPrimaryContainer),
+    final cm = context.cmColors;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+          child: Row(
+            children: [
+              Container(
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: cm.accentTint,
+                  borderRadius: BorderRadius.circular(8),
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
+                child: Icon(icon, size: 16, color: cm.accent),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    if (subtitle != null)
                       Text(
-                        title,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.bold,
+                        subtitle!,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: cm.textSecondary,
                         ),
                       ),
-                      if (subtitle != null) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          subtitle!,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: cs.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
+                  ],
                 ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            ...children,
-          ],
+              ),
+            ],
+          ),
         ),
-      ),
+        IosGroupedCard(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: children,
+          ),
+        ),
+      ],
     );
   }
 }

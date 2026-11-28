@@ -1,8 +1,10 @@
 import 'dart:io';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 import '../models/enums.dart';
 import '../models/vehiculo.dart';
+import '../theme/ios_theme.dart';
 
 /// Tipos de silueta según la morfología del vehículo.
 enum TipoSiluetaVehiculo {
@@ -342,36 +344,50 @@ class VehiculoAvatar extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
+    final cm = context.cmColors;
     final w = width ?? size;
     final h = height ?? size;
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final cacheW = (w * dpr).round().clamp(32, 1024);
+    final cacheH = (h * dpr).round().clamp(32, 1024);
 
-    // 1. Si el vehículo tiene una foto personalizada guardada localmente
+    // 1. Si el vehículo tiene una foto personalizada guardada localmente.
+    // Sin existsSync() en build(): Image.file decodifica fuera del hilo UI
+    // y si el archivo no existe dispara errorBuilder hacia el logo de marca.
     final rutaEfectiva = fotoPath ?? vehiculo?.fotoPath;
     if (rutaEfectiva != null && rutaEfectiva.isNotEmpty) {
-      final archivo = File(rutaEfectiva);
-      if (archivo.existsSync()) {
-        return ClipRRect(
-          borderRadius: BorderRadius.circular(borderRadius),
-          child: Image.file(
-            archivo,
-            width: w,
-            height: h,
-            fit: BoxFit.cover,
-            errorBuilder: (_, _, _) => _buildLogo(context, cs, w, h),
-          ),
-        );
-      }
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(borderRadius),
+        child: Image.file(
+          File(rutaEfectiva),
+          width: w,
+          height: h,
+          cacheWidth: cacheW,
+          cacheHeight: cacheH,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) =>
+              _buildLogo(context, cs, cm, w, h, cacheW, cacheH),
+        ),
+      );
     }
 
-    return _buildLogo(context, cs, w, h);
+    return _buildLogo(context, cs, cm, w, h, cacheW, cacheH);
   }
 
-  Widget _buildLogo(BuildContext context, ColorScheme cs, double w, double h) {
+  Widget _buildLogo(
+    BuildContext context,
+    ColorScheme cs,
+    CarMainColors cm,
+    double w,
+    double h,
+    int cacheW,
+    int cacheH,
+  ) {
     final slug = normalizarMarcaSlug(marca);
     final logoUrl =
         'https://raw.githubusercontent.com/filippofilip95/car-logos-dataset/master/logos/thumb/$slug.png';
 
-    final bg = backgroundColor ?? cs.surfaceContainerHighest.withValues(alpha: 0.6);
+    final bg = backgroundColor ?? cm.secondarySurface.withValues(alpha: 0.7);
 
     return Container(
       width: w,
@@ -380,35 +396,33 @@ class VehiculoAvatar extends StatelessWidget {
         color: bg,
         borderRadius: BorderRadius.circular(borderRadius),
         border: Border.all(
-          color: cs.outlineVariant.withValues(alpha: 0.3),
-          width: 1,
+          color: cm.hairline,
+          width: 0.6,
         ),
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(borderRadius - 1),
+        borderRadius: BorderRadius.circular(borderRadius - 0.6),
         child: slug.isEmpty
-            ? _FallbackMarca(marca: marca, color: cs.primary, size: h * 0.45)
-            : Image.network(
-                logoUrl,
+            ? _FallbackMarca(marca: marca, color: cm.textPrimary, size: h * 0.42)
+            : CachedNetworkImage(
+                imageUrl: logoUrl,
                 fit: BoxFit.contain,
                 width: w,
                 height: h,
-                headers: const {'Accept': 'image/png,image/*'},
-                errorBuilder: (context, error, stackTrace) {
-                  return _FallbackMarca(
-                    marca: marca,
-                    color: cs.primary,
-                    size: h * 0.45,
-                  );
-                },
-                loadingBuilder: (context, child, loadingProgress) {
-                  if (loadingProgress == null) return child;
-                  return _FallbackMarca(
-                    marca: marca,
-                    color: cs.primary.withValues(alpha: 0.4),
-                    size: h * 0.45,
-                  );
-                },
+                memCacheWidth: cacheW,
+                memCacheHeight: cacheH,
+                httpHeaders: const {'Accept': 'image/png,image/*'},
+                fadeInDuration: const Duration(milliseconds: 180),
+                errorWidget: (_, _, _) => _FallbackMarca(
+                  marca: marca,
+                  color: cm.textPrimary,
+                  size: h * 0.42,
+                ),
+                placeholder: (_, _) => _FallbackMarca(
+                  marca: marca,
+                  color: cm.textTertiary,
+                  size: h * 0.42,
+                ),
               ),
       ),
     );
@@ -425,7 +439,7 @@ class VehiculoSiluetaFondo extends StatelessWidget {
     this.width = 140,
     this.height = 70,
     this.color,
-    this.opacity = 0.16,
+    this.opacity = 0.10,
     this.alignment = Alignment.centerRight,
   });
 
@@ -446,11 +460,13 @@ class VehiculoSiluetaFondo extends StatelessWidget {
 
     return Align(
       alignment: alignment,
-      child: SizedBox(
-        width: width,
-        height: height,
-        child: CustomPaint(
-          painter: _obtenerPainter(tipoEfectivo, tint),
+      child: RepaintBoundary(
+        child: SizedBox(
+          width: width,
+          height: height,
+          child: CustomPaint(
+            painter: _obtenerPainter(tipoEfectivo, tint),
+          ),
         ),
       ),
     );
@@ -553,10 +569,10 @@ void _dibujarRuedaConDetalle(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// PAINTERS VECTORIALES ENRIQUECIDOS POR CATEGORÍA
+// PAINTERS VECTORIALES REFINADOS (CURVAS BÉZIER SUAVES)
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// 1. Automóvil / Sedán / Coupé / Deportivo (Detallado con faros, cristales y rines deportivos)
+/// 1. Automóvil / Sedán / Coupé / Deportivo con líneas fluidas Bézier.
 class _PainterAutomovil extends CustomPainter {
   const _PainterAutomovil({required this.color});
   final Color color;
@@ -572,62 +588,47 @@ class _PainterAutomovil extends CustomPainter {
       ..color = color
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.0
+      ..strokeCap = StrokeCap.round
       ..isAntiAlias = true;
 
     final w = size.width;
     final h = size.height;
 
-    // Carrocería deportiva aerodinámica
-    final p = Path();
-    p.moveTo(w * 0.04, h * 0.72);
-    p.lineTo(w * 0.10, h * 0.56);
-    p.lineTo(w * 0.28, h * 0.50);
-    p.lineTo(w * 0.44, h * 0.26);
-    p.lineTo(w * 0.70, h * 0.26);
-    p.lineTo(w * 0.84, h * 0.50);
-    p.lineTo(w * 0.96, h * 0.56);
-    p.lineTo(w * 0.95, h * 0.72);
-    p.close();
+    final p = Path()
+      ..moveTo(w * 0.05, h * 0.72)
+      ..quadraticBezierTo(w * 0.04, h * 0.57, w * 0.13, h * 0.53)
+      ..cubicTo(w * 0.22, h * 0.50, w * 0.27, h * 0.48, w * 0.34, h * 0.42)
+      ..cubicTo(w * 0.41, h * 0.27, w * 0.49, h * 0.24, w * 0.62, h * 0.24)
+      ..cubicTo(w * 0.74, h * 0.24, w * 0.80, h * 0.38, w * 0.86, h * 0.47)
+      ..cubicTo(w * 0.94, h * 0.50, w * 0.96, h * 0.58, w * 0.95, h * 0.72)
+      ..close();
     canvas.drawPath(p, paint);
 
-    // Ventanas laterales aerodinámicas con pilar B
-    final pWin1 = Path();
-    pWin1.moveTo(w * 0.46, h * 0.30);
-    pWin1.lineTo(w * 0.32, h * 0.48);
-    pWin1.lineTo(w * 0.55, h * 0.48);
-    pWin1.lineTo(w * 0.55, h * 0.30);
-    pWin1.close();
-    canvas.drawPath(pWin1, Paint()..color = color.withValues(alpha: 0.40));
+    final glassPaint = Paint()
+      ..color = color.withValues(alpha: 0.36)
+      ..isAntiAlias = true;
 
-    final pWin2 = Path();
-    pWin2.moveTo(w * 0.57, h * 0.30);
-    pWin2.lineTo(w * 0.57, h * 0.48);
-    pWin2.lineTo(w * 0.78, h * 0.48);
-    pWin2.lineTo(w * 0.68, h * 0.30);
-    pWin2.close();
-    canvas.drawPath(pWin2, Paint()..color = color.withValues(alpha: 0.40));
+    final pWin1 = Path()
+      ..moveTo(w * 0.36, h * 0.46)
+      ..cubicTo(w * 0.42, h * 0.31, w * 0.48, h * 0.28, w * 0.56, h * 0.28)
+      ..lineTo(w * 0.56, h * 0.46)
+      ..close();
+    canvas.drawPath(pWin1, glassPaint);
 
-    // Línea de cintura / nervadura deportiva
+    final pWin2 = Path()
+      ..moveTo(w * 0.58, h * 0.28)
+      ..cubicTo(w * 0.69, h * 0.28, w * 0.75, h * 0.36, w * 0.80, h * 0.46)
+      ..lineTo(w * 0.58, h * 0.46)
+      ..close();
+    canvas.drawPath(pWin2, glassPaint);
+
     canvas.drawLine(
       Offset(w * 0.18, h * 0.54),
-      Offset(w * 0.88, h * 0.54),
+      Offset(w * 0.87, h * 0.53),
       linePaint,
     );
 
-    // Luces delanteras y traseras estilizadas
-    canvas.drawLine(
-      Offset(w * 0.06, h * 0.58),
-      Offset(w * 0.16, h * 0.54),
-      Paint()..color = color.withValues(alpha: 0.8)..strokeWidth = 1.5,
-    );
-    canvas.drawLine(
-      Offset(w * 0.94, h * 0.58),
-      Offset(w * 0.88, h * 0.54),
-      Paint()..color = color.withValues(alpha: 0.8)..strokeWidth = 1.5,
-    );
-
-    // Ruedas con rin deportivo
-    final rw = h * 0.14;
+    final rw = h * 0.145;
     _dibujarRuedaConDetalle(canvas, Offset(w * 0.24, h * 0.74), rw, color);
     _dibujarRuedaConDetalle(canvas, Offset(w * 0.76, h * 0.74), rw, color);
   }
@@ -636,7 +637,7 @@ class _PainterAutomovil extends CustomPainter {
   bool shouldRepaint(covariant _PainterAutomovil old) => old.color != color;
 }
 
-/// 2. SUV / Crossover / 4x4 Cerrado (Sahara, Prado, CX-30, etc. - con barras, compuerta y rines offroad)
+/// 2. SUV / Crossover / 4x4 Cerrado con líneas curvas modernas.
 class _PainterSuv extends CustomPainter {
   const _PainterSuv({required this.color});
   final Color color;
@@ -652,71 +653,62 @@ class _PainterSuv extends CustomPainter {
       ..color = color
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.0
+      ..strokeCap = StrokeCap.round
       ..isAntiAlias = true;
 
     final w = size.width;
     final h = size.height;
 
-    // Carrocería SUV robusta y alta
-    final p = Path();
-    p.moveTo(w * 0.04, h * 0.74);
-    p.lineTo(w * 0.08, h * 0.50);
-    p.lineTo(w * 0.26, h * 0.42);
-    p.lineTo(w * 0.40, h * 0.18);
-    p.lineTo(w * 0.84, h * 0.18);
-    p.lineTo(w * 0.88, h * 0.28);
-    p.lineTo(w * 0.88, h * 0.60);
-    p.lineTo(w * 0.94, h * 0.64);
-    p.lineTo(w * 0.94, h * 0.74);
-    p.close();
+    final p = Path()
+      ..moveTo(w * 0.05, h * 0.74)
+      ..cubicTo(w * 0.05, h * 0.54, w * 0.08, h * 0.48, w * 0.22, h * 0.44)
+      ..cubicTo(w * 0.31, h * 0.41, w * 0.36, h * 0.22, w * 0.44, h * 0.19)
+      ..lineTo(w * 0.81, h * 0.19)
+      ..cubicTo(w * 0.87, h * 0.19, w * 0.89, h * 0.33, w * 0.90, h * 0.49)
+      ..cubicTo(w * 0.95, h * 0.54, w * 0.95, h * 0.64, w * 0.94, h * 0.74)
+      ..close();
     canvas.drawPath(p, paint);
 
-    // Barras de techo longitudinales con anclajes
     canvas.drawRRect(
       RRect.fromRectAndRadius(
-        Rect.fromLTWH(w * 0.44, h * 0.12, w * 0.38, h * 0.035),
+        Rect.fromLTWH(w * 0.45, h * 0.135, w * 0.34, h * 0.032),
         const Radius.circular(2),
       ),
       paint,
     );
-    canvas.drawRect(Rect.fromLTWH(w * 0.47, h * 0.155, w * 0.03, h * 0.025), paint);
-    canvas.drawRect(Rect.fromLTWH(w * 0.76, h * 0.155, w * 0.03, h * 0.025), paint);
 
-    // Ventanas laterales SUV (delantera, trasera y custodia posterior)
-    final glassPaint = Paint()..color = color.withValues(alpha: 0.40);
-    final pWin1 = Path();
-    pWin1.moveTo(w * 0.42, h * 0.23);
-    pWin1.lineTo(w * 0.30, h * 0.41);
-    pWin1.lineTo(w * 0.52, h * 0.41);
-    pWin1.lineTo(w * 0.52, h * 0.23);
-    pWin1.close();
+    final glassPaint = Paint()
+      ..color = color.withValues(alpha: 0.36)
+      ..isAntiAlias = true;
+    final pWin1 = Path()
+      ..moveTo(w * 0.32, h * 0.41)
+      ..cubicTo(w * 0.38, h * 0.27, w * 0.42, h * 0.23, w * 0.52, h * 0.23)
+      ..lineTo(w * 0.52, h * 0.41)
+      ..close();
     canvas.drawPath(pWin1, glassPaint);
 
-    final pWin2 = Path();
-    pWin2.moveTo(w * 0.54, h * 0.23);
-    pWin2.lineTo(w * 0.54, h * 0.41);
-    pWin2.lineTo(w * 0.70, h * 0.41);
-    pWin2.lineTo(w * 0.70, h * 0.23);
-    pWin2.close();
-    canvas.drawPath(pWin2, glassPaint);
-
-    final pWin3 = Path();
-    pWin3.moveTo(w * 0.72, h * 0.23);
-    pWin3.lineTo(w * 0.72, h * 0.41);
-    pWin3.lineTo(w * 0.83, h * 0.41);
-    pWin3.lineTo(w * 0.81, h * 0.23);
-    pWin3.close();
-    canvas.drawPath(pWin3, glassPaint);
-
-    // Nervadura lateral y protector de bajos
-    canvas.drawLine(Offset(w * 0.26, h * 0.46), Offset(w * 0.86, h * 0.46), linePaint);
-    canvas.drawLine(
-      Offset(w * 0.38, h * 0.72),
-      Offset(w * 0.64, h * 0.72),
-      Paint()..color = color..strokeWidth = 2.0,
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(w * 0.54, h * 0.23, w * 0.16, h * 0.18),
+        const Radius.circular(2),
+      ),
+      glassPaint,
     );
 
-    // Ruedas todoterreno con pernos 4x4
+    final pWin3 = Path()
+      ..moveTo(w * 0.72, h * 0.23)
+      ..lineTo(w * 0.81, h * 0.23)
+      ..quadraticBezierTo(w * 0.84, h * 0.32, w * 0.84, h * 0.41)
+      ..lineTo(w * 0.72, h * 0.41)
+      ..close();
+    canvas.drawPath(pWin3, glassPaint);
+
+    canvas.drawLine(
+      Offset(w * 0.24, h * 0.47),
+      Offset(w * 0.87, h * 0.47),
+      linePaint,
+    );
+
     final rw = h * 0.15;
     _dibujarRuedaConDetalle(canvas, Offset(w * 0.22, h * 0.76), rw, color, offroad: true);
     _dibujarRuedaConDetalle(canvas, Offset(w * 0.78, h * 0.76), rw, color, offroad: true);

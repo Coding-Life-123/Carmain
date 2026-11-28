@@ -31,6 +31,7 @@ class Vehiculos extends Table {
 }
 
 /// Tabla de planes de mantenimiento. Los items se guardan como JSON.
+@TableIndex(name: 'idx_planes_vehiculo', columns: {#vehiculoId})
 @DataClassName('PlanMantenimientoRow')
 class PlanesMantenimiento extends Table {
   TextColumn get id => text()();
@@ -45,6 +46,10 @@ class PlanesMantenimiento extends Table {
 }
 
 /// Tabla de registros de mantenimiento realizado.
+@TableIndex(
+  name: 'idx_registros_vehiculo_fecha',
+  columns: {#vehiculoId, #fecha},
+)
 @DataClassName('RegistroMantenimientoRow')
 class RegistrosMantenimiento extends Table {
   TextColumn get id => text()();
@@ -66,6 +71,10 @@ class RegistrosMantenimiento extends Table {
 }
 
 /// Tabla de sesiones de compartido con mecánico.
+@TableIndex(
+  name: 'idx_sesiones_vehiculo_activa',
+  columns: {#vehiculoId, #activa, #expiresAt},
+)
 @DataClassName('SesionMecanicoRow')
 class SesionesMecanico extends Table {
   TextColumn get id => text()(); // código/invite corto de sesión (ej: A7F9K2)
@@ -82,6 +91,10 @@ class SesionesMecanico extends Table {
 }
 
 /// Tabla de lecturas periódicas de kilometraje para proyectar km/día y predicción de desgaste.
+@TableIndex(
+  name: 'idx_lecturas_vehiculo_fecha',
+  columns: {#vehiculoId, #fecha},
+)
 @DataClassName('LecturaKilometrajeRow')
 class LecturasKilometraje extends Table {
   TextColumn get id => text()();
@@ -95,6 +108,10 @@ class LecturasKilometraje extends Table {
 }
 
 /// Tabla de propuestas de servicio recibidas desde la web del mecánico.
+@TableIndex(
+  name: 'idx_propuestas_vehiculo_estado',
+  columns: {#vehiculoId, #estado},
+)
 @DataClassName('PropuestaRecibidaRow')
 class PropuestasRecibidas extends Table {
   TextColumn get id => text()(); // UUID de la propuesta

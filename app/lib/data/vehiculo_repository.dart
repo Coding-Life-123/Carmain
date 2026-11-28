@@ -48,7 +48,7 @@ class VehiculoRepository {
   }
 
   /// Elimina un vehículo y todo lo asociado (plan, registros, sesiones de
-  /// compartido, lecturas de odómetro) en una transacción.
+  /// compartido, lecturas de odómetro, propuestas) en una transacción.
   Future<void> deleteVehiculo(String id) async {
     await _db.transaction(() async {
       await _db.registrosMantenimiento
@@ -56,6 +56,7 @@ class VehiculoRepository {
       await _db.planesMantenimiento.deleteWhere((t) => t.vehiculoId.equals(id));
       await _db.sesionesMecanico.deleteWhere((t) => t.vehiculoId.equals(id));
       await _db.lecturasKilometraje.deleteWhere((t) => t.vehiculoId.equals(id));
+      await _db.propuestasRecibidas.deleteWhere((t) => t.vehiculoId.equals(id));
       await _db.vehiculos.deleteWhere((t) => t.id.equals(id));
     });
   }
@@ -160,6 +161,17 @@ class VehiculoRepository {
           ..where((t) => t.vehiculoId.equals(vehiculoId)))
         .getSingleOrNull();
     return row == null ? null : _rowToPlan(row);
+  }
+
+  /// Carga todos los planes en una sola consulta SQLite, indexados por `vehiculoId`,
+  /// evitando consultas N+1 al poblar la lista de vehículos del garaje.
+  Future<Map<String, PlanMantenimiento>> getAllPlanesPorVehiculo() async {
+    final rows = await _db.planesMantenimiento.all().get();
+    final map = <String, PlanMantenimiento>{};
+    for (final row in rows) {
+      map[row.vehiculoId] = _rowToPlan(row);
+    }
+    return map;
   }
 
   Future<void> savePlan(PlanMantenimiento plan) async {

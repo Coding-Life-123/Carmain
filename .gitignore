@@ -16,6 +16,7 @@ app/pubspec.lock
 # Go
 servidor-go/servidor-go
 servidor-go/servidor-go.exe
+servidor-go/carmain-server
 servidor-go/carmain-server.exe
 servidor-go/carmain-server.exe~
 servidor-go/.env

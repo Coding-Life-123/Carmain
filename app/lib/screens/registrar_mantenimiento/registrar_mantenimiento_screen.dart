@@ -15,10 +15,12 @@ import '../../widgets/estado_plan.dart';
 /// junto con fecha, kilometraje, costo, taller y notas opcionales.
 class RegistrarMantenimientoScreen extends ConsumerStatefulWidget {
   final String vehiculoId;
+  final Set<String>? initialSelectedItemIds;
 
   const RegistrarMantenimientoScreen({
     super.key,
     required this.vehiculoId,
+    this.initialSelectedItemIds,
   });
 
   @override
@@ -35,7 +37,9 @@ class _RegistrarMantenimientoScreenState
   final _notasController = TextEditingController();
 
   DateTime _fecha = DateTime.now();
-  final Set<String> _selectedItemIds = {};
+  late final Set<String> _selectedItemIds = {
+    ...?widget.initialSelectedItemIds,
+  };
   bool _saving = false;
   bool _kmInitialized = false;
 
@@ -120,6 +124,7 @@ class _RegistrarMantenimientoScreenState
 
     // Invalidar providers para refrescar los datos afectados.
     ref.invalidate(vehiculoProvider(widget.vehiculoId));
+    ref.invalidate(allPlanesMapProvider);
     ref.invalidate(planProvider(widget.vehiculoId));
     ref.invalidate(registrosProvider(widget.vehiculoId));
     ref.invalidate(kmPorDiaProvider(widget.vehiculoId));

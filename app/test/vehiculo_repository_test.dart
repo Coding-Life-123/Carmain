@@ -745,7 +745,6 @@ void main() {
       expect(resSupra.costoAnualEstimado, 5800000.0);
     });
   });
-
   group('aceptarPropuesta e integracion de items adicionales al plan permanente', () {
     test('aceptarPropuesta basica actualiza odometro, estado y recalcula progreso',
         () async {
@@ -869,6 +868,21 @@ void main() {
           .firstWhere((i) => i.categoria == CategoriaMantenimiento.frenos);
       expect(regItemFrenos.itemId, nuevoItemId);
     });
+  });
+
+  test('getAllPlanesPorVehiculo carga todos los planes indexados por vehiculoId',
+      () async {
+    final v1 = _vehiculo(id: 'v-batch-1');
+    final v2 = _vehiculo(id: 'v-batch-2');
+    await repo.saveVehiculo(v1);
+    await repo.saveVehiculo(v2);
+    await repo.savePlan(_plan(v1.id, id: 'p-batch-1'));
+    await repo.savePlan(_plan(v2.id, id: 'p-batch-2'));
+
+    final mapa = await repo.getAllPlanesPorVehiculo();
+    expect(mapa.keys, containsAll(['v-batch-1', 'v-batch-2']));
+    expect(mapa['v-batch-1']?.id, 'p-batch-1');
+    expect(mapa['v-batch-2']?.id, 'p-batch-2');
   });
 }
 

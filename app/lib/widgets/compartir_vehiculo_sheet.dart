@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,7 +9,9 @@ import '../models/snapshot_mecanico.dart';
 import '../models/vehiculo.dart';
 import '../providers/providers.dart';
 import '../providers/sesiones_providers.dart';
+import '../theme/ios_theme.dart';
 import '../utils/formato.dart';
+import 'ios_components.dart';
 
 /// Modal para compartir la ficha técnica y plan de mantenimiento del vehículo
 /// con el mecánico o taller mediante enlace web o código QR.
@@ -104,7 +107,7 @@ class _CompartirVehiculoSheetState extends ConsumerState<CompartirVehiculoSheet>
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final cs = theme.colorScheme;
+    final cm = context.cmColors;
     final serverUrl = ref.watch(servidorUrlProvider);
     final sesionesAsync = ref.watch(sesionesActivasProvider(widget.vehiculo.id));
 
@@ -120,49 +123,55 @@ class _CompartirVehiculoSheetState extends ConsumerState<CompartirVehiculoSheet>
           children: [
             Row(
               children: [
-                Icon(Icons.share_outlined, color: cs.primary),
-                const SizedBox(width: 10),
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: cm.accentTint,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Icon(CupertinoIcons.share, size: 18, color: cm.accent),
+                ),
+                const SizedBox(width: 12),
                 Expanded(
                   child: Text(
                     'Compartir con taller',
                     style: theme.textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.bold,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
                 ),
                 IconButton(
-                  icon: const Icon(Icons.close),
+                  icon: Icon(CupertinoIcons.xmark_circle_fill,
+                      color: cm.textTertiary),
                   onPressed: () => Navigator.of(context).pop(),
                 ),
               ],
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 8),
             Text(
               'El mecánico abrirá la ficha técnica sin instalar nada y te enviará su propuesta de trabajo.',
               style: theme.textTheme.bodyMedium?.copyWith(
-                color: cs.onSurfaceVariant,
+                color: cm.textSecondary,
               ),
             ),
             const SizedBox(height: 20),
 
             if (_sesionGenerada != null) ...[
               _buildResultadoSesion(context, serverUrl, _sesionGenerada!),
-              const SizedBox(height: 24),
-              const Divider(),
-              const SizedBox(height: 16),
+              const SizedBox(height: 22),
+              const IosHairlineDivider(),
+              const SizedBox(height: 18),
             ] else ...[
               _buildConfiguracionPrivacidad(context),
               const SizedBox(height: 20),
               if (_error != null) ...[
-                Container(
+                IosGroupedCard(
+                  borderColor: cm.statusVencido.withValues(alpha: 0.4),
                   padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: cs.errorContainer.withValues(alpha: 0.4),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
                   child: Text(
                     _error!,
-                    style: TextStyle(color: cs.error, fontSize: 13),
+                    style: TextStyle(color: cm.statusVencido, fontSize: 13),
                   ),
                 ),
                 const SizedBox(height: 14),
@@ -170,73 +179,70 @@ class _CompartirVehiculoSheetState extends ConsumerState<CompartirVehiculoSheet>
               FilledButton.icon(
                 onPressed: _generando ? null : _generarEnlace,
                 icon: _generando
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.link_rounded),
+                    ? const CupertinoActivityIndicator(radius: 9)
+                    : const Icon(CupertinoIcons.link, size: 18),
                 label: Text(
                   _generando ? 'Generando...' : 'Generar enlace y código QR',
                 ),
               ),
-              const SizedBox(height: 24),
-              const Divider(),
-              const SizedBox(height: 16),
+              const SizedBox(height: 22),
+              const IosHairlineDivider(),
+              const SizedBox(height: 18),
             ],
 
             // Lista de sesiones activas
-            Text(
-              'Sesiones activas',
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            const SizedBox(height: 8),
+            const IosSectionHeader(title: 'Sesiones activas'),
             sesionesAsync.when(
-              loading: () => const Center(child: CircularProgressIndicator()),
+              loading: () => const Center(child: CupertinoActivityIndicator()),
               error: (err, _) => Text('Error cargando sesiones: $err'),
               data: (sesiones) {
                 if (sesiones.isEmpty) {
                   return Text(
                     'No hay sesiones activas para este vehículo.',
                     style: theme.textTheme.bodySmall?.copyWith(
-                      color: cs.onSurfaceVariant,
+                      color: cm.textSecondary,
                     ),
                   );
                 }
-                return Column(
-                  children: [
-                    for (final s in sesiones)
-                      Card(
-                        margin: const EdgeInsets.only(bottom: 8),
-                        child: ListTile(
+                return IosGroupedCard(
+                  child: Column(
+                    children: [
+                      for (var i = 0; i < sesiones.length; i++) ...[
+                        if (i > 0) const IosHairlineDivider(indent: 16),
+                        ListTile(
                           title: Text(
-                            'Código: ${s.id}',
+                            'Código: ${sesiones[i].id}',
                             style: const TextStyle(
                               fontFamily: 'monospace',
                               fontWeight: FontWeight.bold,
                             ),
                           ),
                           subtitle: Text(
-                            'Vence: ${formatearFecha(s.expiresAt)} ${s.expiresAt.hour.toString().padLeft(2, '0')}:${s.expiresAt.minute.toString().padLeft(2, '0')}',
+                            'Vence: ${formatearFecha(sesiones[i].expiresAt)} ${sesiones[i].expiresAt.hour.toString().padLeft(2, '0')}:${sesiones[i].expiresAt.minute.toString().padLeft(2, '0')}',
                             style: theme.textTheme.bodySmall?.copyWith(
-                              color: cs.onSurfaceVariant,
-                            ),
+                              color: cm.textSecondary,
+                            ).tabular,
                           ),
-                          trailing: TextButton.icon(
-                            style: TextButton.styleFrom(foregroundColor: cs.error),
-                            icon: const Icon(Icons.block, size: 16),
-                            label: const Text('Revocar'),
+                          trailing: TextButton(
+                            style: TextButton.styleFrom(
+                              foregroundColor: cm.statusVencido,
+                            ),
                             onPressed: () async {
-                              await ref.read(apiClientProvider).revocarSesion(s.id);
-                              await ref.read(repositoryProvider).revocarSesionMecanico(s.id);
-                              ref.invalidate(sesionesActivasProvider(widget.vehiculo.id));
+                              await ref
+                                  .read(apiClientProvider)
+                                  .revocarSesion(sesiones[i].id);
+                              await ref
+                                  .read(repositoryProvider)
+                                  .revocarSesionMecanico(sesiones[i].id);
+                              ref.invalidate(
+                                  sesionesActivasProvider(widget.vehiculo.id));
                             },
+                            child: const Text('Revocar'),
                           ),
                         ),
-                      ),
-                  ],
+                      ],
+                    ],
+                  ),
                 );
               },
             ),
@@ -247,61 +253,73 @@ class _CompartirVehiculoSheetState extends ConsumerState<CompartirVehiculoSheet>
   }
 
   Widget _buildConfiguracionPrivacidad(BuildContext context) {
-    final theme = Theme.of(context);
+    final cm = context.cmColors;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          'Duración del enlace',
-          style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
-        ),
-        const SizedBox(height: 8),
-        SegmentedButton<Duration>(
-          segments: const [
-            ButtonSegment(
-              value: Duration(hours: 1),
-              label: Text('1 hora'),
+        const IosSectionHeader(title: 'Duración del enlace'),
+        SizedBox(
+          width: double.infinity,
+          child: CupertinoSlidingSegmentedControl<Duration>(
+            groupValue: _duracion,
+            backgroundColor: cm.secondarySurface.withValues(
+              alpha: isDark ? 0.65 : 0.85,
             ),
-            ButtonSegment(
-              value: Duration(hours: 24),
-              label: Text('24 horas'),
-            ),
-            ButtonSegment(
-              value: Duration(days: 7),
-              label: Text('7 días'),
-            ),
-          ],
-          selected: {_duracion},
-          onSelectionChanged: (set) {
-            setState(() => _duracion = set.first);
-          },
+            thumbColor: cm.card,
+            onValueChanged: (val) {
+              if (val == null) return;
+              HapticFeedback.selectionClick();
+              setState(() => _duracion = val);
+            },
+            children: {
+              const Duration(hours: 1): const Padding(
+                padding: EdgeInsets.symmetric(vertical: 7),
+                child: Text('1 hora', style: TextStyle(fontSize: 13)),
+              ),
+              const Duration(hours: 24): const Padding(
+                padding: EdgeInsets.symmetric(vertical: 7),
+                child: Text('24 horas', style: TextStyle(fontSize: 13)),
+              ),
+              const Duration(days: 7): const Padding(
+                padding: EdgeInsets.symmetric(vertical: 7),
+                child: Text('7 días', style: TextStyle(fontSize: 13)),
+              ),
+            },
+          ),
         ),
         const SizedBox(height: 18),
-        Text(
-          'Privacidad y datos',
-          style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
-        ),
-        const SizedBox(height: 6),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Incluir historial previo'),
-          subtitle: const Text('Permite al mecánico ver fechas y mantenimientos anteriores'),
-          value: _incluirHistorial,
-          onChanged: (v) => setState(() => _incluirHistorial = v),
-        ),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Incluir VIN / Número de chasis'),
-          subtitle: const Text('Útil para compra de repuestos en concesionario'),
-          value: _incluirVin,
-          onChanged: (v) => setState(() => _incluirVin = v),
-        ),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Incluir notas de uso'),
-          value: _incluirNotas,
-          onChanged: (v) => setState(() => _incluirNotas = v),
+        const IosSectionHeader(title: 'Privacidad y datos'),
+        IosGroupedCard(
+          child: Column(
+            children: [
+              SwitchListTile.adaptive(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+                title: const Text('Incluir historial previo'),
+                subtitle: const Text(
+                    'Permite al mecánico ver fechas y mantenimientos anteriores'),
+                value: _incluirHistorial,
+                onChanged: (v) => setState(() => _incluirHistorial = v),
+              ),
+              const IosHairlineDivider(indent: 14),
+              SwitchListTile.adaptive(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+                title: const Text('Incluir VIN / Número de chasis'),
+                subtitle:
+                    const Text('Útil para compra de repuestos en concesionario'),
+                value: _incluirVin,
+                onChanged: (v) => setState(() => _incluirVin = v),
+              ),
+              const IosHairlineDivider(indent: 14),
+              SwitchListTile.adaptive(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+                title: const Text('Incluir notas de uso'),
+                value: _incluirNotas,
+                onChanged: (v) => setState(() => _incluirNotas = v),
+              ),
+            ],
+          ),
         ),
       ],
     );

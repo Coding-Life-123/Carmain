@@ -13,6 +13,7 @@ import '../models/vehiculo.dart';
 import '../services/api_client.dart';
 import '../services/api_config.dart';
 import '../utils/analitica_vehiculo.dart';
+import '../widgets/estado_plan.dart';
 
 // ─────────────────────────── Infraestructura ───────────────────────────
 
@@ -206,18 +207,221 @@ final vehiculosProvider =
   return ref.watch(repositoryProvider).getAllVehiculos();
 });
 
-/// Un vehículo por ID.
+/// Mapa batch de todos los planes indexados por `vehiculoId` (1 sola consulta SQLite).
+final allPlanesMapProvider =
+    FutureProvider<Map<String, PlanMantenimiento>>((ref) async {
+  return ref.watch(repositoryProvider).getAllPlanesPorVehiculo();
+});
+
+/// ID del vehículo activo seleccionado por el usuario (persistido en SharedPreferences).
+/// Al abrir la app con vehículos existentes, entra directo a este vehículo.
+final vehiculoActivoIdProvider =
+    NotifierProvider<VehiculoActivoIdNotifier, String?>(
+        VehiculoActivoIdNotifier.new);
+
+class VehiculoActivoIdNotifier extends Notifier<String?> {
+  static const _prefKey = 'vehiculo_activo_id';
+
+  @override
+  String? build() {
+    final prefs = ref.watch(sharedPreferencesProvider);
+    final guardado = prefs?.getString(_prefKey);
+    return (guardado == null || guardado.isEmpty) ? null : guardado;
+  }
+
+  Future<void> setVehiculoActivo(String? id) async {
+    state = id;
+    final prefs = ref.read(sharedPreferencesProvider);
+    if (prefs == null) return;
+    if (id == null || id.isEmpty) {
+      await prefs.remove(_prefKey);
+    } else {
+      await prefs.setString(_prefKey, id);
+    }
+  }
+}
+
+/// Par precalculado de vehículo + resumen de plan para el garaje y menú lateral.
+class VehiculoResumen {
+  const VehiculoResumen({
+    required this.vehiculo,
+    required this.resumen,
+  });
+
+  final Vehiculo vehiculo;
+  final ResumenPlan resumen;
+
+  bool get tienePendientes => resumen.vencidos > 0 || resumen.proximos > 0;
+}
+
+/// Lista de vehículos ya ordenada por urgencia y con sus resúmenes precalculados
+/// fuera de `build()`. Usa `planProvider(v.id)` para respetar overrides en tests
+/// mientras en producción comparte una sola consulta batch vía `allPlanesMapProvider`.
+final vehiculosGarajeProvider =
+    Provider<AsyncValue<List<VehiculoResumen>>>((ref) {
+  final vehiculosAsync = ref.watch(vehiculosProvider);
+  return vehiculosAsync.whenData((vehiculos) {
+    final ahora = DateTime.now();
+    final items = <VehiculoResumen>[];
+    for (final v in vehiculos) {
+      final plan = ref.watch(planProvider(v.id)).value;
+      items.add(VehiculoResumen(
+        vehiculo: v,
+        resumen: ResumenPlan.de(
+          plan,
+          v.kilometrajeActual,
+          v.tipoUso,
+          ahora: ahora,
+        ),
+      ));
+    }
+    final ordenOriginal = {
+      for (var i = 0; i < items.length; i++) items[i].vehiculo.id: i,
+    };
+    items.sort((a, b) {
+      final c = a.resumen.peor.index.compareTo(b.resumen.peor.index);
+      return c != 0
+          ? c
+          : ordenOriginal[a.vehiculo.id]!.compareTo(ordenOriginal[b.vehiculo.id]!);
+    });
+    return items;
+  });
+});
+
+/// Resuelve el vehículo activo actual: si el ID guardado existe en la lista se
+/// usa ese; de lo contrario, el primero de la lista ordenada por urgencia.
+final vehiculoActivoProvider = Provider<AsyncValue<Vehiculo?>>((ref) {
+  final garajeAsync = ref.watch(vehiculosGarajeProvider);
+  final activoId = ref.watch(vehiculoActivoIdProvider);
+  return garajeAsync.whenData((items) {
+    if (items.isEmpty) return null;
+    if (activoId != null) {
+      for (final item in items) {
+        if (item.vehiculo.id == activoId) return item.vehiculo;
+      }
+    }
+    return items.first.vehiculo;
+  });
+});
+
+/// Un vehículo por ID. Si [vehiculosProvider] ya está cargado/sobrescrito,
+/// reutiliza la instancia en memoria antes de ir a SQLite.
 final vehiculoProvider =
     FutureProvider.family<Vehiculo?, String>((ref, id) async {
+  final lista = await ref.watch(vehiculosProvider.future);
+  for (final v in lista) {
+    if (v.id == id) return v;
+  }
   return ref.watch(repositoryProvider).getVehiculo(id);
 });
 
 // ─────────────────────────── Mantenimiento ───────────────────────────
 
 /// Plan de mantenimiento de un vehículo.
+/// En producción obtiene el plan desde la carga batch [allPlanesMapProvider].
 final planProvider =
     FutureProvider.family<PlanMantenimiento?, String>((ref, vehiculoId) async {
-  return ref.watch(repositoryProvider).getPlan(vehiculoId);
+  final planes = await ref.watch(allPlanesMapProvider.future);
+  return planes[vehiculoId];
+});
+
+/// Ítem del plan con estado y progreso precalculados para evitar repetir
+/// evaluaciones y llamadas a `DateTime.now()` dentro de `build()`.
+class ItemPlanEvaluado {
+  const ItemPlanEvaluado({
+    required this.item,
+    required this.estado,
+    required this.progreso,
+    required this.urgente,
+    required this.textoDetalle,
+  });
+
+  final ItemMantenimiento item;
+  final EstadoItem estado;
+  final double progreso;
+  final bool urgente;
+  final String textoDetalle;
+}
+
+/// Plan evaluado y ordenado por urgencia para un vehículo específico.
+class PlanEvaluado {
+  const PlanEvaluado({
+    required this.plan,
+    required this.resumen,
+    required this.itemsOrdenados,
+  });
+
+  final PlanMantenimiento? plan;
+  final ResumenPlan resumen;
+  final List<ItemPlanEvaluado> itemsOrdenados;
+}
+
+final planEvaluadoProvider =
+    Provider.family<AsyncValue<PlanEvaluado>, String>((ref, vehiculoId) {
+  final vehiculoAsync = ref.watch(vehiculoProvider(vehiculoId));
+  final planAsync = ref.watch(planProvider(vehiculoId));
+  final kmPorDia = ref.watch(kmPorDiaProvider(vehiculoId)).value;
+
+  if (vehiculoAsync.isLoading || planAsync.isLoading) {
+    return const AsyncValue.loading();
+  }
+  if (planAsync.hasError) {
+    return AsyncValue.error(planAsync.error!, planAsync.stackTrace!);
+  }
+  if (vehiculoAsync.hasError) {
+    return AsyncValue.error(vehiculoAsync.error!, vehiculoAsync.stackTrace!);
+  }
+
+  final vehiculo = vehiculoAsync.value;
+  final plan = planAsync.value;
+  final kmActual = vehiculo?.kilometrajeActual ?? 0;
+  final tipoUso = vehiculo?.tipoUso ?? TipoUso.normal;
+  final ahora = DateTime.now();
+
+  final resumen = ResumenPlan.de(
+    plan,
+    kmActual,
+    tipoUso,
+    kmPorDia: kmPorDia,
+    ahora: ahora,
+  );
+
+  int prioridad(EstadoItem e) => switch (e) {
+        EstadoItem.vencido => 0,
+        EstadoItem.proximo => 1,
+        EstadoItem.desconocido => 2,
+        EstadoItem.ok => 3,
+      };
+
+  final evaluados = <ItemPlanEvaluado>[
+    for (final item in plan?.items ?? const <ItemMantenimiento>[])
+      ItemPlanEvaluado(
+        item: item,
+        estado: item.estado(kmActual, tipoUso, kmPorDia: kmPorDia, ahora: ahora),
+        progreso: item.progresoIntervalo(kmActual, tipoUso, ahora: ahora),
+        urgente: item.esRecordatorioUrgente(
+          kmActual,
+          tipoUso,
+          kmPorDia: kmPorDia,
+          ahora: ahora,
+        ),
+        textoDetalle: textoEstadoDetalle(
+          item,
+          kmActual,
+          tipoUso,
+          kmPorDia: kmPorDia,
+          ahora: ahora,
+        ),
+      ),
+  ]..sort((a, b) => prioridad(a.estado).compareTo(prioridad(b.estado)));
+
+  return AsyncValue.data(
+    PlanEvaluado(
+      plan: plan,
+      resumen: resumen,
+      itemsOrdenados: evaluados,
+    ),
+  );
 });
 
 /// Registros de mantenimiento realizados de un vehículo.
@@ -330,8 +534,12 @@ final crearVehiculoProvider =
     planMantenimientoId: plan.id,
   ));
 
-  // Invalidar la lista de vehículos.
+  // Invalidar la lista de vehículos y el cache batch de planes, y seleccionar el nuevo vehículo.
+  ref.invalidate(allPlanesMapProvider);
   ref.invalidate(vehiculosProvider);
+  await ref
+      .read(vehiculoActivoIdProvider.notifier)
+      .setVehiculoActivo(vehiculo.id);
   return vehiculo;
 }, retry: (_, _) => null);
 
@@ -396,7 +604,10 @@ final actualizarVehiculoProvider =
 
   ref.invalidate(vehiculosProvider);
   ref.invalidate(vehiculoProvider(vehiculo.id));
-  if (configCambio) ref.invalidate(planProvider(vehiculo.id));
+  if (configCambio) {
+    ref.invalidate(allPlanesMapProvider);
+    ref.invalidate(planProvider(vehiculo.id));
+  }
   return vehiculo;
 }, retry: (_, _) => null);
 
@@ -405,6 +616,10 @@ final actualizarVehiculoProvider =
 final eliminarVehiculoProvider =
     FutureProvider.family<void, String>((ref, id) async {
   await ref.watch(repositoryProvider).deleteVehiculo(id);
+  if (ref.read(vehiculoActivoIdProvider) == id) {
+    await ref.read(vehiculoActivoIdProvider.notifier).setVehiculoActivo(null);
+  }
+  ref.invalidate(allPlanesMapProvider);
   ref.invalidate(vehiculosProvider);
   ref.invalidate(vehiculoProvider(id));
   ref.invalidate(planProvider(id));
@@ -417,6 +632,7 @@ final eliminarVehiculoProvider =
 final eliminarRegistroProvider = FutureProvider.family<void,
     ({String registroId, String vehiculoId})>((ref, args) async {
   await ref.watch(repositoryProvider).deleteRegistro(args.registroId);
+  ref.invalidate(allPlanesMapProvider);
   ref.invalidate(planProvider(args.vehiculoId));
   ref.invalidate(registrosProvider(args.vehiculoId));
   ref.invalidate(kmPorDiaProvider(args.vehiculoId));

@@ -1,0 +1,801 @@
+import 'dart:math' as math;
+
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../models/vehiculo.dart';
+import '../../providers/providers.dart';
+import '../../theme/ios_theme.dart';
+import '../../utils/formato.dart';
+import '../../widgets/estado_plan.dart';
+import '../../widgets/ios_components.dart';
+import '../../widgets/vehiculo_avatar.dart';
+
+/// Filtro de estado de vehículos en el menú lateral de garaje.
+enum FiltroEstadoDashboard { todos, pendientes, alDia }
+
+/// Menú lateral de garaje (~88% del ancho de pantalla) estilo iPhone.
+///
+/// Muestra tarjetas compactas y ligeras (sin inundación de color) con búsqueda
+/// en vivo, control segmentado deslizante y menú contextual estilo iOS.
+class GarajeSidebar extends ConsumerStatefulWidget {
+  const GarajeSidebar({
+    super.key,
+    required this.vehiculoActivoId,
+    required this.onSeleccionarVehiculo,
+    required this.onCrearVehiculo,
+    required this.onEditarVehiculo,
+    required this.onActualizarKm,
+    required this.onEliminarVehiculo,
+    this.onCerrar,
+  });
+
+  final String? vehiculoActivoId;
+  final ValueChanged<Vehiculo> onSeleccionarVehiculo;
+  final VoidCallback onCrearVehiculo;
+  final ValueChanged<Vehiculo> onEditarVehiculo;
+  final ValueChanged<Vehiculo> onActualizarKm;
+  final ValueChanged<Vehiculo> onEliminarVehiculo;
+  final VoidCallback? onCerrar;
+
+  @override
+  ConsumerState<GarajeSidebar> createState() => _GarajeSidebarState();
+}
+
+class _GarajeSidebarState extends ConsumerState<GarajeSidebar> {
+  final _busquedaController = TextEditingController();
+  FiltroEstadoDashboard _filtroEstado = FiltroEstadoDashboard.todos;
+
+  @override
+  void dispose() {
+    _busquedaController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cm = context.cmColors;
+    final theme = Theme.of(context);
+    final garajeAsync = ref.watch(vehiculosGarajeProvider);
+    final conexionAsync = ref.watch(conexionServidorProvider);
+    final isDark = theme.brightness == Brightness.dark;
+
+    return Material(
+      color: isDark ? const Color(0xFF0B0B0E) : const Color(0xFFF2F2F7),
+      child: SafeArea(
+        right: false,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // ── Header del Garaje ──
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 14, 10),
+              child: Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(9),
+                    child: Image.asset(
+                      'assets/images/logo_square.png',
+                      width: 28,
+                      height: 28,
+                      cacheWidth: 84,
+                      cacheHeight: 84,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Mi Garaje',
+                      style: theme.textTheme.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.5,
+                      ),
+                    ),
+                  ),
+                  _EstadoNubePill(
+                    conexionAsync: conexionAsync,
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      ref.invalidate(conexionServidorProvider);
+                    },
+                  ),
+                  const SizedBox(width: 6),
+                  if (widget.onCerrar != null)
+                    _CircleIconButton(
+                      icon: CupertinoIcons.xmark,
+                      tooltip: 'Cerrar garaje',
+                      onTap: widget.onCerrar!,
+                    ),
+                ],
+              ),
+            ),
+
+            // ── Cuerpo con buscador, segmentado y lista ──
+            Expanded(
+              child: garajeAsync.when(
+                loading: () => const Center(
+                  child: CupertinoActivityIndicator(radius: 14),
+                ),
+                error: (error, _) => _SidebarErrorState(
+                  message: error.toString(),
+                  onReintentar: () => ref.invalidate(vehiculosProvider),
+                ),
+                data: (items) {
+                  if (items.isEmpty) {
+                    return _SidebarEmptyState(onCrear: widget.onCrearVehiculo);
+                  }
+
+                  final totalPendientes =
+                      items.where((i) => i.tienePendientes).length;
+                  final totalAlDia = items.length - totalPendientes;
+
+                  final query = _busquedaController.text.trim().toLowerCase();
+                  final filtrados = items.where((item) {
+                    final v = item.vehiculo;
+                    if (query.isNotEmpty) {
+                      final texto =
+                          '${v.marca} ${v.modelo} ${v.anio} ${v.placa ?? ''} ${v.vin ?? ''} ${v.trim ?? ''}'
+                              .toLowerCase();
+                      if (!texto.contains(query)) return false;
+                    }
+                    if (_filtroEstado == FiltroEstadoDashboard.pendientes) {
+                      return item.tienePendientes;
+                    } else if (_filtroEstado == FiltroEstadoDashboard.alDia) {
+                      return !item.tienePendientes;
+                    }
+                    return true;
+                  }).toList();
+
+                  return Column(
+                    children: [
+                      // Buscador estilo iOS
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+                        child: CupertinoSearchTextField(
+                          controller: _busquedaController,
+                          placeholder: 'Buscar marca, modelo, placa...',
+                          backgroundColor: cm.secondarySurface.withValues(
+                            alpha: isDark ? 0.75 : 0.9,
+                          ),
+                          style: TextStyle(
+                            color: cm.textPrimary,
+                            fontSize: 15,
+                          ),
+                          placeholderStyle: TextStyle(
+                            color: cm.textTertiary,
+                            fontSize: 14.5,
+                          ),
+                          prefixIcon: Icon(
+                            CupertinoIcons.search,
+                            size: 18,
+                            color: cm.textTertiary,
+                          ),
+                          onChanged: (_) => setState(() {}),
+                        ),
+                      ),
+
+                      // Control segmentado estilo iOS
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                        child: SizedBox(
+                          width: double.infinity,
+                          child: CupertinoSlidingSegmentedControl<
+                              FiltroEstadoDashboard>(
+                            groupValue: _filtroEstado,
+                            backgroundColor: cm.secondarySurface.withValues(
+                              alpha: isDark ? 0.65 : 0.85,
+                            ),
+                            thumbColor: cm.card,
+                            onValueChanged: (val) {
+                              if (val == null) return;
+                              HapticFeedback.selectionClick();
+                              setState(() => _filtroEstado = val);
+                            },
+                            children: {
+                              FiltroEstadoDashboard.todos: _SegmentLabel(
+                                text: 'Todos (${items.length})',
+                              ),
+                              FiltroEstadoDashboard.pendientes: _SegmentLabel(
+                                text: 'Con pendientes ($totalPendientes)',
+                              ),
+                              FiltroEstadoDashboard.alDia: _SegmentLabel(
+                                text: 'Al día ($totalAlDia)',
+                              ),
+                            },
+                          ),
+                        ),
+                      ),
+
+                      // Lista compacta de vehículos
+                      Expanded(
+                        child: filtrados.isEmpty
+                            ? _NoMatchState(
+                                query: query,
+                                onReset: () {
+                                  setState(() {
+                                    _busquedaController.clear();
+                                    _filtroEstado = FiltroEstadoDashboard.todos;
+                                  });
+                                },
+                              )
+                            : ListView.separated(
+                                padding:
+                                    const EdgeInsets.fromLTRB(16, 2, 16, 16),
+                                itemCount: filtrados.length,
+                                separatorBuilder: (_, _) =>
+                                    const SizedBox(height: 10),
+                                itemBuilder: (context, index) {
+                                  final item = filtrados[index];
+                                  final seleccionado =
+                                      item.vehiculo.id == widget.vehiculoActivoId;
+                                  return _GarajeVehiculoCard(
+                                    item: item,
+                                    seleccionado: seleccionado,
+                                    onTap: () => widget
+                                        .onSeleccionarVehiculo(item.vehiculo),
+                                    onAbrirAcciones: () =>
+                                        _mostrarAccionesVehiculo(
+                                      context,
+                                      item.vehiculo,
+                                    ),
+                                  );
+                                },
+                              ),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+
+            // ── Pie fijo: Agregar nuevo vehículo ──
+            Container(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+              decoration: BoxDecoration(
+                border: Border(
+                  top: BorderSide(color: cm.hairline, width: 0.6),
+                ),
+              ),
+              child: SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: () {
+                    HapticFeedback.lightImpact();
+                    widget.onCrearVehiculo();
+                  },
+                  icon: const Icon(CupertinoIcons.add, size: 18),
+                  label: const Text('Nuevo vehículo'),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _mostrarAccionesVehiculo(BuildContext context, Vehiculo vehiculo) {
+    final cm = context.cmColors;
+    HapticFeedback.mediumImpact();
+    showCupertinoModalPopup<void>(
+      context: context,
+      builder: (sheetCtx) => CupertinoActionSheet(
+        title: Text(vehiculo.nombreCompleto),
+        message: Text(
+          [
+            if (vehiculo.placa != null && vehiculo.placa!.isNotEmpty)
+              vehiculo.placa!,
+            formatearKm(vehiculo.kilometrajeActual),
+          ].join(' · '),
+        ),
+        actions: [
+          CupertinoActionSheetAction(
+            onPressed: () {
+              Navigator.pop(sheetCtx);
+              widget.onActualizarKm(vehiculo);
+            },
+            child: Text(
+              'Actualizar kilometraje',
+              style: TextStyle(color: cm.accent),
+            ),
+          ),
+          CupertinoActionSheetAction(
+            onPressed: () {
+              Navigator.pop(sheetCtx);
+              widget.onEditarVehiculo(vehiculo);
+            },
+            child: Text(
+              'Editar vehículo',
+              style: TextStyle(color: cm.accent),
+            ),
+          ),
+          CupertinoActionSheetAction(
+            isDestructiveAction: true,
+            onPressed: () {
+              Navigator.pop(sheetCtx);
+              widget.onEliminarVehiculo(vehiculo);
+            },
+            child: const Text('Eliminar vehículo'),
+          ),
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          onPressed: () => Navigator.pop(sheetCtx),
+          child: const Text('Cancelar'),
+        ),
+      ),
+    );
+  }
+}
+
+class _SegmentLabel extends StatelessWidget {
+  const _SegmentLabel({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(
+          text,
+          maxLines: 1,
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+            color: context.cmColors.textPrimary,
+          ).tabular,
+        ),
+      ),
+    );
+  }
+}
+
+class _GarajeVehiculoCard extends StatelessWidget {
+  const _GarajeVehiculoCard({
+    required this.item,
+    required this.seleccionado,
+    required this.onTap,
+    required this.onAbrirAcciones,
+  });
+
+  final VehiculoResumen item;
+  final bool seleccionado;
+  final VoidCallback onTap;
+  final VoidCallback onAbrirAcciones;
+
+  @override
+  Widget build(BuildContext context) {
+    final cm = context.cmColors;
+    final theme = Theme.of(context);
+    final v = item.vehiculo;
+    final resumen = item.resumen;
+
+    final (statusColor, statusLabel) = _statusCompacto(cm, resumen);
+
+    return IosTactileTap(
+      onTap: onTap,
+      onLongPress: onAbrirAcciones,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOutCubic,
+        decoration: BoxDecoration(
+          color: seleccionado
+              ? Color.alphaBlend(
+                  cm.accentTint.withValues(alpha: 0.55),
+                  cm.card,
+                )
+              : cm.card,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: seleccionado ? cm.accent : cm.hairline,
+            width: seleccionado ? 1.4 : 0.6,
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Stack(
+          children: [
+            // Silueta muy sutil para textura visual sin ruido
+            Positioned(
+              right: -6,
+              bottom: -4,
+              child: IgnorePointer(
+                child: VehiculoSiluetaFondo(
+                  vehiculo: v,
+                  color: cm.textPrimary,
+                  opacity: 0.045,
+                  width: 96,
+                  height: 46,
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 12, 8, 12),
+              child: Row(
+                children: [
+                  VehiculoAvatar(
+                    marca: v.marca,
+                    vehiculo: v,
+                    size: 48,
+                    borderRadius: 12,
+                    backgroundColor: cm.secondarySurface.withValues(alpha: 0.55),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '${v.marca} ${v.modelo}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 15,
+                                  color: cm.textPrimary,
+                                ),
+                              ),
+                            ),
+                            if (seleccionado) ...[
+                              const SizedBox(width: 6),
+                              Icon(
+                                CupertinoIcons.checkmark_circle_fill,
+                                size: 17,
+                                color: cm.accent,
+                              ),
+                            ],
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          [
+                            '${v.anio}',
+                            if (v.placa != null && v.placa!.isNotEmpty)
+                              v.placa!,
+                            formatearKm(v.kilometrajeActual),
+                          ].join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: cm.textSecondary,
+                            fontSize: 12.5,
+                          ).tabular,
+                        ),
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            Container(
+                              width: 7,
+                              height: 7,
+                              decoration: BoxDecoration(
+                                color: statusColor,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                statusLabel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: statusColor,
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 12,
+                                ).tabular,
+                              ),
+                            ),
+                            if (v.tieneSwap) ...[
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: cm.statusOk.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  'Swap',
+                                  style: TextStyle(
+                                    color: cm.statusOk,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    icon: Icon(
+                      CupertinoIcons.ellipsis,
+                      size: 18,
+                      color: cm.textTertiary,
+                    ),
+                    tooltip: 'Acciones',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: onAbrirAcciones,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  (Color, String) _statusCompacto(CarMainColors cm, ResumenPlan resumen) {
+    if (resumen.total == 0) {
+      return (cm.textTertiary, 'Sin plan asignado');
+    }
+    if (resumen.vencidos > 0 && resumen.proximos > 0) {
+      return (
+        cm.statusVencido,
+        '${resumen.vencidos} venc. · ${resumen.proximos} próx.',
+      );
+    }
+    if (resumen.vencidos > 0) {
+      return (
+        cm.statusVencido,
+        resumen.vencidos == 1 ? '1 vencido' : '${resumen.vencidos} vencidos',
+      );
+    }
+    if (resumen.proximos > 0) {
+      return (
+        cm.statusProximo,
+        resumen.proximos == 1 ? '1 próximo' : '${resumen.proximos} próximos',
+      );
+    }
+    if (resumen.desconocidos > 0 && resumen.alDia == 0) {
+      return (cm.statusDesconocido, 'Sin línea base');
+    }
+    return (cm.statusOk, 'Todo al día');
+  }
+}
+
+class _EstadoNubePill extends StatelessWidget {
+  const _EstadoNubePill({
+    required this.conexionAsync,
+    required this.onTap,
+  });
+
+  final AsyncValue<bool> conexionAsync;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final cm = context.cmColors;
+    final conectado = conexionAsync.value == true;
+    final color = conectado ? cm.statusOk : cm.textTertiary;
+
+    return Tooltip(
+      message: conectado
+          ? 'Servidor conectado'
+          : 'Sin conexión — modo local activo',
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(20),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+          decoration: BoxDecoration(
+            color: cm.secondarySurface.withValues(alpha: 0.7),
+            borderRadius: BorderRadius.circular(20),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (conexionAsync.isLoading)
+                const CupertinoActivityIndicator(radius: 6)
+              else
+                Icon(
+                  conectado
+                      ? CupertinoIcons.cloud_fill
+                      : CupertinoIcons.cloud,
+                  size: 14,
+                  color: color,
+                ),
+              const SizedBox(width: 4),
+              Text(
+                conectado ? 'Online' : 'Local',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: conectado ? cm.textPrimary : cm.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CircleIconButton extends StatelessWidget {
+  const _CircleIconButton({
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final cm = context.cmColors;
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(18),
+        child: Container(
+          width: 32,
+          height: 32,
+          decoration: BoxDecoration(
+            color: cm.secondarySurface.withValues(alpha: 0.8),
+            shape: BoxShape.circle,
+          ),
+          child: Icon(icon, size: 15, color: cm.textPrimary),
+        ),
+      ),
+    );
+  }
+}
+
+class _NoMatchState extends StatelessWidget {
+  const _NoMatchState({
+    required this.query,
+    required this.onReset,
+  });
+
+  final String query;
+  final VoidCallback onReset;
+
+  @override
+  Widget build(BuildContext context) {
+    final cm = context.cmColors;
+    final theme = Theme.of(context);
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              CupertinoIcons.search,
+              size: 40,
+              color: cm.textTertiary,
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'No se encontraron vehículos',
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              query.isNotEmpty
+                  ? 'Ningún vehículo coincide con "$query".'
+                  : 'No hay vehículos con el filtro seleccionado.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: cm.textSecondary,
+              ),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 14),
+            TextButton.icon(
+              onPressed: onReset,
+              icon: const Icon(CupertinoIcons.refresh, size: 16),
+              label: const Text('Restablecer filtros'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SidebarEmptyState extends StatelessWidget {
+  const _SidebarEmptyState({required this.onCrear});
+
+  final VoidCallback onCrear;
+
+  @override
+  Widget build(BuildContext context) {
+    final cm = context.cmColors;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(CupertinoIcons.car_detailed, size: 46, color: cm.textTertiary),
+            const SizedBox(height: 14),
+            Text(
+              'Tu garaje está vacío',
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Agrega tu primer vehículo para llevar sus mantenimientos.',
+              style: Theme.of(context).textTheme.bodySmall,
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              onPressed: onCrear,
+              icon: const Icon(CupertinoIcons.add, size: 18),
+              label: const Text('Agregar vehículo'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SidebarErrorState extends StatelessWidget {
+  const _SidebarErrorState({
+    required this.message,
+    required this.onReintentar,
+  });
+
+  final String message;
+  final VoidCallback onReintentar;
+
+  @override
+  Widget build(BuildContext context) {
+    final cm = context.cmColors;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              CupertinoIcons.exclamationmark_triangle,
+              size: 40,
+              color: cm.statusVencido,
+            ),
+            const SizedBox(height: 12),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 14),
+            OutlinedButton.icon(
+              onPressed: onReintentar,
+              icon: const Icon(CupertinoIcons.refresh, size: 16),
+              label: const Text('Reintentar'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Calcula el ancho óptimo del menú lateral (~88% en teléfonos, tope 420px).
+double calcularAnchoGarajeSidebar(double screenWidth) {
+  return math.min(screenWidth * 0.88, 420.0);
+}

@@ -4,6 +4,7 @@ import (
 	"log"
 	"os"
 
+	"github.com/carmain/servidor-go/biblioteca"
 	"github.com/joho/godotenv"
 )
 
@@ -26,8 +27,8 @@ func main() {
 		port = "8080"
 	}
 
-	log.Printf("[main] servidor escuchando en :%s (auth por API key: %v)",
-		port, apiKey != "")
+	log.Printf("[main] servidor escuchando en :%s (auth por API key: %v, claves Gemini: %d)",
+		port, apiKey != "", biblioteca.GeminiCantidadClaves())
 	if err := r.Run(":" + port); err != nil {
 		log.Fatalf("[main] error al iniciar servidor: %v", err)
 	}

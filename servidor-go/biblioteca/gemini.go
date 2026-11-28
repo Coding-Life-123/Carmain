@@ -102,6 +102,11 @@ func geminiApiKeys() []string {
 	return keys
 }
 
+// GeminiCantidadClaves retorna cuántas claves Gemini están configuradas.
+func GeminiCantidadClaves() int {
+	return len(geminiApiKeys())
+}
+
 // geminiApiKey retorna la clave activa de Gemini (vacía si no hay ninguna configurada).
 // Mantiene compatibilidad con las comprobaciones "if geminiApiKey() == ''"
 // en investigador, motorizacion y componente.

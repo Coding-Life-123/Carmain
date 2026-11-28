@@ -28,7 +28,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase([QueryExecutor? executor]) : super(executor ?? _openConnection());
 
   @override
-  int get schemaVersion => 5;
+  int get schemaVersion => 6;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -52,6 +52,13 @@ class AppDatabase extends _$AppDatabase {
           if (from < 5) {
             await m.addColumn(vehiculos, vehiculos.fotoPath);
           }
+          if (from < 6) {
+            await m.createIndex(idxPlanesVehiculo);
+            await m.createIndex(idxRegistrosVehiculoFecha);
+            await m.createIndex(idxSesionesVehiculoActiva);
+            await m.createIndex(idxLecturasVehiculoFecha);
+            await m.createIndex(idxPropuestasVehiculoEstado);
+          }
         },
       );
 }
@@ -65,6 +72,8 @@ LazyDatabase _openConnection() {
       setup: (db) {
         // Optimización para SQLite en móvil.
         db.execute('PRAGMA journal_mode = WAL;');
+        db.execute('PRAGMA synchronous = NORMAL;');
+        db.execute('PRAGMA cache_size = -4000;');
         db.execute('PRAGMA foreign_keys = ON;');
       },
     );

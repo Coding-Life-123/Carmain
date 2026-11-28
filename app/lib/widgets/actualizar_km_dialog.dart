@@ -1,8 +1,11 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/vehiculo.dart';
 import '../providers/providers.dart';
+import '../theme/ios_theme.dart';
 import '../utils/formato.dart';
 
 /// Pide el kilometraje actual de [vehiculo] y lo guarda.
@@ -25,6 +28,7 @@ Future<bool> actualizarKilometraje(
   await ref.read(repositoryProvider).updateKilometraje(vehiculo.id, nuevoKm);
   ref.invalidate(vehiculosProvider);
   ref.invalidate(vehiculoProvider(vehiculo.id));
+  ref.invalidate(allPlanesMapProvider);
   ref.invalidate(planProvider(vehiculo.id));
   ref.invalidate(kmPorDiaProvider(vehiculo.id));
   ref.invalidate(analiticaVehiculoProvider(vehiculo.id));
@@ -83,21 +87,44 @@ class _ActualizarKmDialogState extends State<_ActualizarKmDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final cm = context.cmColors;
     return AlertDialog(
-      title: const Text('Actualizar kilometraje'),
-      content: TextField(
-        controller: _controller,
-        autofocus: true,
-        keyboardType: TextInputType.number,
-        decoration: InputDecoration(
-          labelText: widget.vehiculo.nombreCompleto,
-          suffixText: 'km',
-          errorText: _error,
-        ),
-        onChanged: (_) {
-          if (_error != null) setState(() => _error = null);
-        },
-        onSubmitted: (_) => _guardar(),
+      title: Row(
+        children: [
+          Icon(CupertinoIcons.speedometer, size: 20, color: cm.accent),
+          const SizedBox(width: 8),
+          const Text('Kilometraje'),
+        ],
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            widget.vehiculo.nombreCompleto,
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: cm.textSecondary,
+                ),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _controller,
+            autofocus: true,
+            keyboardType: TextInputType.number,
+            style: const TextStyle(
+              fontSize: 20,
+              fontWeight: FontWeight.w700,
+            ).tabular,
+            decoration: InputDecoration(
+              suffixText: 'km',
+              errorText: _error,
+            ),
+            onChanged: (_) {
+              if (_error != null) setState(() => _error = null);
+            },
+            onSubmitted: (_) => _guardar(),
+          ),
+        ],
       ),
       actions: [
         TextButton(
@@ -105,7 +132,10 @@ class _ActualizarKmDialogState extends State<_ActualizarKmDialog> {
           child: const Text('Cancelar'),
         ),
         FilledButton(
-          onPressed: _guardar,
+          onPressed: () {
+            HapticFeedback.lightImpact();
+            _guardar();
+          },
           style: FilledButton.styleFrom(minimumSize: const Size(0, 40)),
           child: const Text('Guardar'),
         ),

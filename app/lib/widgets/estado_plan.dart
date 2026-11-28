@@ -1,36 +1,38 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../models/enums.dart';
 import '../models/plan_mantenimiento.dart';
+import '../theme/ios_theme.dart';
 import '../utils/formato.dart';
 
-/// Icono, color y etiqueta de cada [EstadoItem]. Los colores salen del
-/// [ColorScheme] (y del brillo para el ámbar) para que contrasten bien
-/// tanto en tema claro como oscuro.
+/// Icono, color y etiqueta de cada [EstadoItem]. Los colores siguen la
+/// semántica limpia de iOS tanto en modo claro como en modo oscuro OLED.
 ({IconData icon, Color color, String label}) estadoVisual(
   EstadoItem estado,
   ColorScheme cs,
 ) {
   final oscuro = cs.brightness == Brightness.dark;
+  final cm = oscuro ? CarMainColors.dark : CarMainColors.light;
   return switch (estado) {
     EstadoItem.vencido => (
-        icon: Icons.warning_amber_rounded,
-        color: cs.error,
+        icon: CupertinoIcons.exclamationmark_circle_fill,
+        color: cm.statusVencido,
         label: 'Vencido',
       ),
     EstadoItem.proximo => (
-        icon: Icons.schedule,
-        color: oscuro ? const Color(0xFFE5A94A) : const Color(0xFFB36B00),
+        icon: CupertinoIcons.clock_fill,
+        color: cm.statusProximo,
         label: 'Próximo',
       ),
     EstadoItem.ok => (
-        icon: Icons.check_circle,
-        color: cs.tertiary,
+        icon: CupertinoIcons.checkmark_circle_fill,
+        color: cm.statusOk,
         label: 'Al día',
       ),
     EstadoItem.desconocido => (
-        icon: Icons.help_outline_rounded,
-        color: oscuro ? const Color(0xFF8A8578) : const Color(0xFF6B665C),
+        icon: CupertinoIcons.question_circle,
+        color: cm.statusDesconocido,
         label: 'Sin registro',
       ),
   };
@@ -162,24 +164,24 @@ class EstadoPill extends StatelessWidget {
       child: Container(
         padding: EdgeInsets.symmetric(
           horizontal: dense ? 8 : 10,
-          vertical: dense ? 4 : 6,
+          vertical: dense ? 4 : 5,
         ),
         decoration: BoxDecoration(
-          color: visual.color.withValues(alpha: 0.12),
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: visual.color.withValues(alpha: 0.35)),
+          color: visual.color.withValues(alpha: 0.10),
+          borderRadius: BorderRadius.circular(20),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(visual.icon, size: dense ? 13 : 14, color: visual.color),
-            const SizedBox(width: 4),
+            Icon(visual.icon, size: dense ? 12 : 13, color: visual.color),
+            const SizedBox(width: 5),
             Text(
               labelTexto,
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                     color: visual.color,
                     fontWeight: FontWeight.w600,
-                  ),
+                    fontSize: dense ? 11.5 : 12,
+                  ).tabular,
             ),
           ],
         ),
