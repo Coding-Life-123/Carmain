@@ -24,8 +24,10 @@ import '../models/plan_mantenimiento.dart';
 PlanMantenimiento? parsearPlanDelServidor(
   Map<String, dynamic> data, {
   required String vehiculoId,
+  bool requiereReview = false,
 }) {
   final saneado = Map<String, dynamic>.from(data);
+  saneado['requiereReview'] = requiereReview;
 
   // Campos requeridos del plan: rescatar si vienen mal.
   if (saneado['id'] is! String || (saneado['id'] as String).isEmpty) {

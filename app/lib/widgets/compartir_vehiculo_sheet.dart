@@ -253,7 +253,7 @@ class _CompartirVehiculoSheetState extends ConsumerState<CompartirVehiculoSheet>
                           onPressed: () {
                             Navigator.of(context).pop();
                             Navigator.of(context).push(
-                              CupertinoPageRoute(
+                              MaterialPageRoute(
                                 builder: (_) => PlanesScreen(
                                   mensajeMotivoLimite: _error,
                                 ),
@@ -345,26 +345,15 @@ class _CompartirVehiculoSheetState extends ConsumerState<CompartirVehiculoSheet>
   }
 
   Widget _buildConfiguracionPrivacidad(BuildContext context) {
-    final cm = context.cmColors;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const IosSectionHeader(title: 'Duración del enlace'),
         SizedBox(
           width: double.infinity,
-          child: CupertinoSlidingSegmentedControl<Duration>(
+          child: CarMainSegmentedControl<Duration>(
             groupValue: _duracion,
-            backgroundColor: cm.secondarySurface.withValues(
-              alpha: isDark ? 0.65 : 0.85,
-            ),
-            thumbColor: cm.card,
-            onValueChanged: (val) {
-              if (val == null) return;
-              HapticFeedback.selectionClick();
-              setState(() => _duracion = val);
-            },
+            onValueChanged: (val) => setState(() => _duracion = val),
             children: {
               const Duration(hours: 1): const Padding(
                 padding: EdgeInsets.symmetric(vertical: 7),

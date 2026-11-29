@@ -2,6 +2,8 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../data/vehiculo_repository.dart';
+import '../../../database/database.dart';
 import '../../../models/enums.dart';
 import '../../../models/plan_mantenimiento.dart';
 import '../../../models/vehiculo.dart';
@@ -29,6 +31,8 @@ class DetalleResumenTab extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final cm = context.cmColors;
+    final theme = Theme.of(context);
     final analiticaAsync = ref.watch(analiticaVehiculoProvider(vehiculo.id));
     final kmPorDia = ref.watch(kmPorDiaProvider(vehiculo.id)).value;
     final evaluado = planEvaluadoAsync.value;
@@ -56,6 +60,50 @@ class DetalleResumenTab extends ConsumerWidget {
           ),
         ),
 
+        // ── Obligaciones legales (M-5): SOAT / RTM / rodamiento ──
+        _SeccionObligaciones(vehiculo: vehiculo),
+
+        // ── M-7: sugerencia proactiva de uso severo ──
+        if (vehiculo.tipoUso == TipoUso.normal &&
+            kmPorDia != null &&
+            kmPorDia! > 60) ...[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: cm.statusProximo.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: cm.statusProximo.withValues(alpha: 0.3),
+                width: 0.7,
+              ),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  CupertinoIcons.question_circle_fill,
+                  size: 16,
+                  color: cm.statusProximo,
+                ),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Text(
+                    'Vas a ~${kmPorDia!.toStringAsFixed(0)} km/día. Si '
+                    'remolcas, circulas por vías destapadas o haces muchos '
+                    'trayectos cortos, considera marcar "uso severo" al '
+                    'editar el vehículo: los intervalos se acortan a lo que '
+                    'recomienda el fabricante para ese régimen.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: cm.textSecondary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+
         // ── Ingeniería del Swap y Puntos Críticos ──
         if (vehiculo.tieneSwap || alertas.isNotEmpty) ...[
           const SizedBox(height: 20),
@@ -63,6 +111,246 @@ class DetalleResumenTab extends ConsumerWidget {
         ],
       ],
     );
+  }
+}
+
+/// Sección de obligaciones legales con vencimiento (M-5): SOAT, RTM,
+/// rodamiento. Multas reales por dejarlos vencer — con recordatorio en
+/// notificaciones a 30 días y al vencer.
+class _SeccionObligaciones extends ConsumerWidget {
+  const _SeccionObligaciones({required this.vehiculo});
+
+  final Vehiculo vehiculo;
+
+  static const _tipos = {
+    'soat': 'SOAT',
+    'rtm': 'Revisión técnico-mecánica',
+    'rodamiento': 'Impuesto de rodamiento',
+    'otro': 'Otra obligación',
+  };
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final cm = context.cmColors;
+    final theme = Theme.of(context);
+    final obligAsync = ref.watch(obligacionesProvider(vehiculo.id));
+    final obligaciones = obligAsync.value ?? const <ObligacionRow>[];
+    final ahora = DateTime.now();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 20),
+        Row(
+          children: [
+            const Expanded(child: IosSectionHeader(title: 'Obligaciones legales')),
+            GestureDetector(
+              onTap: () => _agregarOEditar(context, ref),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: cm.accentTint,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(CupertinoIcons.add, size: 13, color: cm.accent),
+                    const SizedBox(width: 3),
+                    Text(
+                      'Agregar',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: cm.accent,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+        if (obligaciones.isEmpty)
+          Text(
+            'Registra SOAT, RTM y rodamiento: te avisamos 30 días antes '
+            'de que venzan.',
+            style: theme.textTheme.bodySmall?.copyWith(color: cm.textSecondary),
+          )
+        else
+          IosGroupedCard(
+            child: Column(
+              children: [
+                for (var i = 0; i < obligaciones.length; i++) ...[
+                  if (i > 0) const IosHairlineDivider(indent: 16),
+                  _filaObligacion(
+                    context,
+                    ref,
+                    theme,
+                    cm,
+                    obligaciones[i],
+                    ahora,
+                  ),
+                ],
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _filaObligacion(
+    BuildContext context,
+    WidgetRef ref,
+    ThemeData theme,
+    dynamic cm,
+    ObligacionRow ob,
+    DateTime ahora,
+  ) {
+    final dias = ob.venceEn.difference(ahora).inDays;
+    final vencida = dias < 0;
+    final proxima = !vencida && dias <= 30;
+    final color = vencida
+        ? cm.statusVencido
+        : proxima
+            ? cm.statusProximo
+            : cm.statusOk;
+
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+      leading: Icon(
+        vencida
+            ? CupertinoIcons.exclamationmark_circle_fill
+            : CupertinoIcons.doc_checkmark,
+        color: color,
+        size: 20,
+      ),
+      title: Text(
+        _tipos[ob.tipo] ?? 'Obligación',
+        style: theme.textTheme.bodyMedium
+            ?.copyWith(fontWeight: FontWeight.w600),
+      ),
+      subtitle: Text(
+        vencida
+            ? 'Venció el ${formatearFecha(ob.venceEn)} (hace ${-dias} días)'
+            : 'Vence el ${formatearFecha(ob.venceEn)} '
+                '(${dias == 0 ? 'hoy' : 'en $dias días'})',
+        style: theme.textTheme.bodySmall?.copyWith(color: color),
+      ),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          GestureDetector(
+            onTap: () => _agregarOEditar(context, ref, existente: ob),
+            child: Icon(CupertinoIcons.pencil, size: 16, color: cm.textTertiary),
+          ),
+          const SizedBox(width: 12),
+          GestureDetector(
+            onTap: () async {
+              await ref.read(repositoryProvider).deleteObligacion(ob.id);
+              ref.invalidate(obligacionesProvider(vehiculo.id));
+            },
+            child: Icon(CupertinoIcons.trash, size: 16, color: cm.textTertiary),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _agregarOEditar(
+    BuildContext context,
+    WidgetRef ref, {
+    ObligacionRow? existente,
+  }) async {
+    var tipoSel = existente?.tipo ?? 'soat';
+    DateTime vence = existente?.venceEn ??
+        DateTime.now().add(const Duration(days: 365));
+    final notasCtrl = TextEditingController(text: existente?.notas ?? '');
+
+    final confirmo = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setState) => CupertinoAlertDialog(
+          title:
+              Text(existente == null ? 'Nueva obligación' : 'Editar obligación'),
+          content: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                width: double.infinity,
+                child: CupertinoSlidingSegmentedControl<String>(
+                  groupValue: tipoSel,
+                  children: {
+                    for (final entry in _tipos.entries)
+                      entry.key: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        child: Text(
+                          entry.key == 'rtm'
+                              ? 'RTM'
+                              : entry.key == 'soat'
+                                  ? 'SOAT'
+                                  : entry.key == 'rodamiento'
+                                      ? 'Rod.'
+                                      : 'Otra',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                  },
+                  onValueChanged: (v) {
+                    if (v != null) setState(() => tipoSel = v);
+                  },
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                'Vence: ${vence.day}/${vence.month}/${vence.year}',
+                style: const TextStyle(fontSize: 13),
+              ),
+              CupertinoButton(
+                padding: EdgeInsets.zero,
+                onPressed: () async {
+                  final picked = await showDatePicker(
+                    context: dialogContext,
+                    initialDate: vence,
+                    firstDate: DateTime(2020),
+                    lastDate: DateTime(2100),
+                  );
+                  if (picked != null) setState(() => vence = picked);
+                },
+                child: const Text('Cambiar fecha de vencimiento'),
+              ),
+              const SizedBox(height: 4),
+              CupertinoTextField(
+                controller: notasCtrl,
+                placeholder: 'Nota (opcional): aseguradora, póliza…',
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+              ),
+            ],
+          ),
+          actions: [
+            CupertinoDialogAction(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancelar'),
+            ),
+            CupertinoDialogAction(
+              isDefaultAction: true,
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Guardar'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (confirmo != true) return;
+    await ref.read(repositoryProvider).saveObligacion(
+          id: existente?.id ?? VehiculoRepository.newId(),
+          vehiculoId: vehiculo.id,
+          tipo: tipoSel,
+          venceEn: vence,
+          notas: notasCtrl.text.trim().isEmpty ? null : notasCtrl.text.trim(),
+        );
+    ref.invalidate(obligacionesProvider(vehiculo.id));
   }
 }
 
@@ -416,6 +704,48 @@ class _SeccionFinanzas extends StatelessWidget {
                             fontSize: 11.5,
                             color: cm.textSecondary,
                           ).tabular,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+
+              // M-10: comparación contra el promedio del segmento del vehículo.
+              if (analitica.pctVsSegmento != null &&
+                  analitica.pctVsSegmento!.abs() >= 5) ...[
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: (analitica.pctVsSegmento! > 0
+                            ? cm.statusVencido
+                            : cm.statusOk)
+                        .withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                        analitica.pctVsSegmento! > 0
+                            ? CupertinoIcons.arrow_up_circle
+                            : CupertinoIcons.arrow_down_circle,
+                        size: 15,
+                        color: analitica.pctVsSegmento! > 0
+                            ? cm.statusVencido
+                            : cm.statusOk,
+                      ),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Text(
+                          analitica.pctVsSegmento! > 0
+                              ? 'Gastas ${analitica.pctVsSegmento!.abs().toStringAsFixed(0)}% más al año que el promedio de tu segmento (${analitica.segmentoVehiculo?.name ?? 'segmento'}).'
+                              : 'Gastas ${analitica.pctVsSegmento!.abs().toStringAsFixed(0)}% menos al año que el promedio de tu segmento (${analitica.segmentoVehiculo?.name ?? 'segmento'}).',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            fontSize: 11.5,
+                            color: cm.textSecondary,
+                          ),
                         ),
                       ),
                     ],

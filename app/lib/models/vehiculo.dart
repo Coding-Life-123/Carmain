@@ -32,6 +32,11 @@ abstract class Vehiculo with _$Vehiculo {
     String? notasUso,
     String? planMantenimientoId,
     String? fotoPath,
+
+    /// M-13: archivado (vendido/retirado). Conserva TODO el historial —
+    /// es valor de reventa — pero lo saca del flujo activo del garaje.
+    @Default(false) @JsonKey(includeFromJson: true, includeToJson: true)
+    bool archivado,
   }) = _Vehiculo;
 
   factory Vehiculo.fromJson(Map<String, dynamic> json) =>

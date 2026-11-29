@@ -62,6 +62,28 @@ func (m *ManejadorSesiones) GenerarTokenLargo() string {
 	return hex.EncodeToString(b)
 }
 
+// GuardarRespuesta registra la respuesta del dueño a una propuesta del
+// taller (M-8) con ownership estricta: la sesión debe pertenecer
+// exactamente a cuentaID. Retorna (encontrada, autorizada).
+func (m *ManejadorSesiones) GuardarRespuesta(
+	clave, cuentaID string,
+	respuesta RespuestaPropuesta,
+) (bool, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	s, ok := m.sesiones[clave]
+	if !ok {
+		return false, false
+	}
+	if s.CuentaID != cuentaID {
+		return true, false
+	}
+	r := respuesta
+	s.Respuesta = &r
+	return true, true
+}
+
 func copiarSesion(s *SesionRelay) *SesionRelay {
 	copia := *s
 	if s.ConsultadaEn != nil {
@@ -71,6 +93,10 @@ func copiarSesion(s *SesionRelay) *SesionRelay {
 	if s.Propuestas != nil {
 		copia.Propuestas = make([]any, len(s.Propuestas))
 		copy(copia.Propuestas, s.Propuestas)
+	}
+	if s.Respuesta != nil {
+		r := *s.Respuesta
+		copia.Respuesta = &r
 	}
 	return &copia
 }

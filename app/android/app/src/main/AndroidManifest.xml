@@ -3,6 +3,11 @@
          así que el permiso INTERNET debe declararse aquí para que el build
          release también lo tenga (debug/profile lo heredan de sus manifests). -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Notificaciones de mantenimiento (M-1): permiso en runtime para
+         Android 13+ y re-programación tras reinicio del dispositivo. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <uses-permission android:name="android.permission.VIBRATE"/>
     <application
         android:label="CarMain"
         android:name="${applicationName}"
@@ -32,6 +37,19 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- Receptores de flutter_local_notifications: disparan las
+             notificaciones programadas y las re-registran tras reboot. -->
+        <receiver
+            android:exported="false"
+            android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver" />
+        <receiver
+            android:exported="false"
+            android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
+        </receiver>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

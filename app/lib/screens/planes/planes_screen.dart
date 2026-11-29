@@ -93,7 +93,7 @@ Future<void> mostrarPaywallLimiteVehiculo(
                 Navigator.pop(sheetCtx);
                 Navigator.push(
                   context,
-                  CupertinoPageRoute(
+                  MaterialPageRoute(
                     builder: (_) => const PlanesScreen(
                       mensajeMotivoLimite:
                           'Alcanzaste el tope de 1 vehículo del plan Gratis.',
@@ -429,17 +429,9 @@ class _PlanesScreenState extends ConsumerState<PlanesScreen> {
           const SizedBox(height: 20),
 
           // ── Selector Dueños / Talleres ──
-          CupertinoSlidingSegmentedControl<_SegmentoAudiencia>(
+          CarMainSegmentedControl<_SegmentoAudiencia>(
             groupValue: _audiencia,
-            backgroundColor: cm.secondarySurface.withValues(
-              alpha: isDark ? 0.65 : 0.85,
-            ),
-            thumbColor: cm.card,
-            onValueChanged: (v) {
-              if (v == null) return;
-              HapticFeedback.selectionClick();
-              setState(() => _audiencia = v);
-            },
+            onValueChanged: (v) => setState(() => _audiencia = v),
             children: const {
               _SegmentoAudiencia.duenos: Padding(
                 padding: EdgeInsets.symmetric(vertical: 8),
@@ -460,17 +452,9 @@ class _PlanesScreenState extends ConsumerState<PlanesScreen> {
           const SizedBox(height: 10),
 
           // ── Selector Anual / Mensual ──
-          CupertinoSlidingSegmentedControl<CicloFacturacion>(
+          CarMainSegmentedControl<CicloFacturacion>(
             groupValue: _ciclo,
-            backgroundColor: cm.secondarySurface.withValues(
-              alpha: isDark ? 0.65 : 0.85,
-            ),
-            thumbColor: cm.card,
-            onValueChanged: (v) {
-              if (v == null) return;
-              HapticFeedback.selectionClick();
-              setState(() => _ciclo = v);
-            },
+            onValueChanged: (v) => setState(() => _ciclo = v),
             children: const {
               CicloFacturacion.anual: Padding(
                 padding: EdgeInsets.symmetric(vertical: 7),

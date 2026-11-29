@@ -8,8 +8,10 @@ import '../../models/enums.dart';
 import '../../models/plan_mantenimiento.dart';
 import '../../models/propuesta_mecanico.dart';
 import '../../models/vehiculo.dart';
+import '../../providers/providers.dart';
 import '../../providers/sesiones_providers.dart';
 import '../../utils/formato.dart';
+import '../../widgets/ios_components.dart';
 
 /// Pantalla para que el dueño revise y apruebe una propuesta enviada por el taller mecánico.
 ///
@@ -91,34 +93,38 @@ class _RevisarPropuestaScreenState extends ConsumerState<RevisarPropuestaScreen>
     super.dispose();
   }
 
+  /// M-8: cierre del loop con el taller — el mecánico se entera de la
+  /// decisión al reabrir su enlace. Best-effort: si no hay conexión, la
+  /// decisión local ya quedó tomada y no se revierte por esto.
+  Future<void> _notificarRespuestaTaller(bool aceptada) async {
+    try {
+      await ref.read(apiClientProvider).enviarRespuestaPropuesta(
+            codigo: widget.propuesta.sesionId,
+            propuestaId: widget.propuesta.id,
+            aceptada: aceptada,
+          );
+    } catch (_) {
+      // Offline / sesión expirada: silencio — es una cortesía, no un paso
+      // crítico del flujo.
+    }
+  }
+
   Future<void> _aceptar() async {
     final saltoKm =
         widget.propuesta.kilometraje - widget.vehiculo.kilometrajeActual;
     if (saltoKm > 20000) {
-      final continuar = await showCupertinoDialog<bool>(
+      final continuar = await mostrarConfirmacionAdaptativa(
         context: context,
-        builder: (ctx) => CupertinoAlertDialog(
-          title: const Text('Salto alto de kilometraje'),
-          content: Text(
+        titulo: 'Salto alto de kilometraje',
+        mensaje:
             'El taller reportó ${formatearNumero(widget.propuesta.kilometraje)} km '
             '(+${formatearNumero(saltoKm)} km respecto a los '
             '${formatearNumero(widget.vehiculo.kilometrajeActual)} km actuales). '
             '¿Confirmas que este odómetro es correcto?',
-          ),
-          actions: [
-            CupertinoDialogAction(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('Revisar'),
-            ),
-            CupertinoDialogAction(
-              isDefaultAction: true,
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Confirmar'),
-            ),
-          ],
-        ),
+        textoCancelar: 'Revisar',
+        textoConfirmar: 'Confirmar',
       );
-      if (continuar != true) return;
+      if (!continuar) return;
     }
 
     setState(() => _procesando = true);
@@ -159,6 +165,7 @@ class _RevisarPropuestaScreenState extends ConsumerState<RevisarPropuestaScreen>
           itemsAIncorporar: nuevosItems,
         ),
       ).future);
+      await _notificarRespuestaTaller(true);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -181,34 +188,23 @@ class _RevisarPropuestaScreenState extends ConsumerState<RevisarPropuestaScreen>
   }
 
   Future<void> _rechazar() async {
-    final confirmar = await showCupertinoDialog<bool>(
+    final confirmar = await mostrarConfirmacionAdaptativa(
       context: context,
-      builder: (ctx) => CupertinoAlertDialog(
-        title: const Text('Rechazar propuesta'),
-        content: const Text(
+      titulo: 'Rechazar propuesta',
+      mensaje:
           '¿Deseas descartar esta propuesta del taller? No se añadirá al historial.',
-        ),
-        actions: [
-          CupertinoDialogAction(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancelar'),
-          ),
-          CupertinoDialogAction(
-            isDestructiveAction: true,
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Descartar'),
-          ),
-        ],
-      ),
+      textoConfirmar: 'Descartar',
+      esDestructivo: true,
     );
 
-    if (confirmar == true) {
+    if (confirmar) {
       setState(() => _procesando = true);
       try {
         await ref.read(rechazarPropuestaProvider((
           propuestaId: widget.propuesta.id,
           vehiculoId: widget.vehiculo.id,
         )).future);
+        await _notificarRespuestaTaller(false);
         if (mounted) {
           Navigator.of(context).pop();
         }

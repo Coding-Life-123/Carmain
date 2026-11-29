@@ -347,6 +347,117 @@ func TestSesionPublicaBloqueoAntiFuerzaBruta(t *testing.T) {
 	}
 }
 
+// TestRespuestaPropuestaFeedbackMecanico (M-8): el dueño registra la
+// respuesta a una propuesta; el mecánico la ve en el snapshot público;
+// una cuenta ajena no puede responder (IDOR → 403).
+func TestRespuestaPropuestaFeedbackMecanico(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "")
+	r := nuevoRouter("secreta", seguridad.NewRateLimiter(1000, time.Minute))
+	tokDueno := registrarYToken(t, r, "secreta", "dueno-fb@carmain.test")
+	tokAtacante := registrarYToken(t, r, "secreta", "atacante-fb@carmain.test")
+
+	wCrear := pedirConBearer(r, http.MethodPost, "/api/sesion", "secreta", tokDueno,
+		`{"vehiculoId":"veh-fb","duracionSegundos":3600,"snapshot":{"marca":"Nissan"}}`)
+	if wCrear.Code != http.StatusCreated {
+		t.Fatalf("crear sesión esperado 201, got %d: %s", wCrear.Code, wCrear.Body.String())
+	}
+	var res struct {
+		Codigo string `json:"codigo"`
+	}
+	if err := json.Unmarshal(wCrear.Body.Bytes(), &res); err != nil || res.Codigo == "" {
+		t.Fatalf("código inválido: %s", wCrear.Body.String())
+	}
+
+	// Estado inválido → 400.
+	wMalo := pedirConBearer(r, http.MethodPost, "/api/sesion/"+res.Codigo+"/respuesta",
+		"secreta", tokDueno, `{"propuestaId":"p1","estado":"talvez"}`)
+	if wMalo.Code != http.StatusBadRequest {
+		t.Fatalf("estado inválido esperado 400, got %d", wMalo.Code)
+	}
+
+	// Cuenta ajena → 403 (IDOR).
+	wAjena := pedirConBearer(r, http.MethodPost, "/api/sesion/"+res.Codigo+"/respuesta",
+		"secreta", tokAtacante, `{"propuestaId":"p1","estado":"aceptada"}`)
+	if wAjena.Code != http.StatusForbidden {
+		t.Fatalf("respuesta de cuenta ajena esperado 403, got %d", wAjena.Code)
+	}
+
+	// Dueño → 201.
+	wOk := pedirConBearer(r, http.MethodPost, "/api/sesion/"+res.Codigo+"/respuesta",
+		"secreta", tokDueno, `{"propuestaId":"p1","estado":"aceptada"}`)
+	if wOk.Code != http.StatusCreated {
+		t.Fatalf("respuesta del dueño esperado 201, got %d: %s", wOk.Code, wOk.Body.String())
+	}
+
+	// El mecánico la ve en el snapshot público.
+	wPublico := pedirJSON(r, http.MethodGet, "/api/sesion/"+res.Codigo, "", "")
+	if wPublico.Code != http.StatusOK {
+		t.Fatalf("snapshot público esperado 200, got %d", wPublico.Code)
+	}
+	if !strings.Contains(wPublico.Body.String(), `"aceptada"`) {
+		t.Errorf("el snapshot público debe incluir la respuesta: %s", wPublico.Body.String())
+	}
+}
+
+// TestBackupNubePlus (M-2 fase nube): la cuenta Plus guarda/restaura su
+// backup; la cuenta Gratis recibe 403 BACKUP_REQUIRES_PLUS.
+func TestBackupNubePlus(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv("CARMAIN_BACKUP_DIR", t.TempDir())
+
+	store, err := cuentas.NewStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AsegurarCuentaSemilla(
+		"plus@carmain.test", "password123", "Plus",
+		cuentas.PlanPlus, cuentas.CicloMensual); err != nil {
+		t.Fatal(err)
+	}
+
+	r := nuevoRouterConCuentas("secreta", seguridad.NewRateLimiter(1000, time.Minute), store)
+
+	// Token Plus vía login.
+	wLogin := pedirJSON(r, http.MethodPost, "/api/auth/login", "secreta",
+		`{"email":"plus@carmain.test","password":"password123"}`)
+	if wLogin.Code != http.StatusOK {
+		t.Fatalf("login Plus esperado 200, got %d: %s", wLogin.Code, wLogin.Body.String())
+	}
+	var resLogin struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(wLogin.Body.Bytes(), &resLogin); err != nil {
+		t.Fatal(err)
+	}
+
+	// GET sin backup previo → 404.
+	wVacio := pedirConBearer(r, http.MethodGet, "/api/cuenta/backup", "secreta", resLogin.Token, "")
+	if wVacio.Code != http.StatusNotFound {
+		t.Fatalf("GET sin backup esperado 404, got %d", wVacio.Code)
+	}
+
+	// POST backup → 201 y se lee idéntico.
+	backup := `{"schema":"carmain-backup","version":1,"vehiculo":{"marca":"Mazda"}}`
+	wGuardar := pedirConBearer(r, http.MethodPost, "/api/cuenta/backup", "secreta", resLogin.Token, backup)
+	if wGuardar.Code != http.StatusCreated {
+		t.Fatalf("POST backup esperado 201, got %d: %s", wGuardar.Code, wGuardar.Body.String())
+	}
+	wLeer := pedirConBearer(r, http.MethodGet, "/api/cuenta/backup", "secreta", resLogin.Token, "")
+	if wLeer.Code != http.StatusOK || wLeer.Body.String() != backup {
+		t.Fatalf("GET backup esperado 200 con contenido idéntico, got %d: %s", wLeer.Code, wLeer.Body.String())
+	}
+
+	// Cuenta Gratis (registro nuevo) → 403 BACKUP_REQUIRES_PLUS.
+	tokGratis := registrarYToken(t, r, "secreta", "gratis-bk@carmain.test")
+	wGratis := pedirConBearer(r, http.MethodPost, "/api/cuenta/backup", "secreta", tokGratis, backup)
+	if wGratis.Code != http.StatusForbidden {
+		t.Fatalf("backup con cuenta Gratis esperado 403, got %d", wGratis.Code)
+	}
+	if !strings.Contains(wGratis.Body.String(), "BACKUP_REQUIRES_PLUS") {
+		t.Errorf("la respuesta debe incluir el code BACKUP_REQUIRES_PLUS: %s", wGratis.Body.String())
+	}
+}
+
 func TestRutaWebMecanicoPublicaConCSP(t *testing.T) {
 	t.Setenv("GEMINI_API_KEY", "")
 	r := nuevoRouter("secreta", seguridad.NewRateLimiter(60, time.Minute))

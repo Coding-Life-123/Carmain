@@ -13,6 +13,8 @@ import '../models/registro_mantenimiento.dart';
 import '../models/vehiculo.dart';
 import '../services/api_client.dart';
 import '../services/api_config.dart';
+import '../services/backup_service.dart';
+import '../services/pasaporte_pdf_service.dart';
 import '../utils/analitica_vehiculo.dart';
 import '../widgets/estado_plan.dart';
 import 'suscripcion_providers.dart';
@@ -134,6 +136,18 @@ final databaseProvider = Provider<AppDatabase>((ref) {
 final repositoryProvider = Provider<VehiculoRepository>((ref) {
   return VehiculoRepository(ref.watch(databaseProvider));
 });
+
+/// Servicio de exportación/importación de datos locales (M-2).
+final backupServiceProvider = Provider<BackupService>((ref) {
+  return BackupService(
+    ref.watch(repositoryProvider),
+    ref.watch(databaseProvider),
+  );
+});
+
+/// Servicio del Pasaporte Digital en PDF (M-9) — beneficio Plus.
+final pasaportePdfServiceProvider =
+    Provider<PasaportePdfService>((ref) => PasaportePdfService());
 
 /// Cliente HTTP del backend Go — se recrea cuando cambia la URL, la
 /// API key efectiva o el token de cuenta autenticada.
@@ -288,6 +302,11 @@ final vehiculosGarajeProvider =
       for (var i = 0; i < items.length; i++) items[i].vehiculo.id: i,
     };
     items.sort((a, b) {
+      // M-13: los archivados siempre al fondo — fuera del flujo activo
+      // pero visibles (su historial es valor de reventa).
+      final arch = (a.vehiculo.archivado ? 1 : 0)
+          .compareTo(b.vehiculo.archivado ? 1 : 0);
+      if (arch != 0) return arch;
       final c = a.resumen.peor.index.compareTo(b.resumen.peor.index);
       return c != 0
           ? c
@@ -446,6 +465,19 @@ final kmPorDiaProvider =
   return ref.watch(repositoryProvider).calcularKmPorDia(vehiculoId);
 });
 
+/// Lecturas de odómetro de un vehículo (para analítica de span — M-10).
+final lecturasProvider =
+    FutureProvider.family<List<LecturaKilometrajeRow>, String>(
+        (ref, vehiculoId) async {
+  return ref.watch(repositoryProvider).getLecturasKilometraje(vehiculoId);
+});
+
+/// Obligaciones legales de un vehículo (SOAT/RTM/rodamiento — M-5).
+final obligacionesProvider =
+    FutureProvider.family<List<ObligacionRow>, String>((ref, vehiculoId) async {
+  return ref.watch(repositoryProvider).getObligaciones(vehiculoId);
+});
+
 /// Resumen analítico financiero y de verificación del vehículo.
 final analiticaVehiculoProvider =
     FutureProvider.family<ResumenAnaliticaVehiculo, String>(
@@ -467,11 +499,26 @@ final analiticaVehiculoProvider =
   final registros = await ref.watch(registrosProvider(vehiculoId).future);
   final kmPorDia = await ref.watch(kmPorDiaProvider(vehiculoId).future);
 
+  // M-10: el span de odómetro da un costo/km más fiel que el span de
+  // registros. No fatal: sin lecturas (o con error de DB) el cálculo
+  // degrada al span de registros — el comportamiento anterior.
+  List<({DateTime fecha, int kilometraje})>? lecturas;
+  try {
+    final lecturasRaw = await ref.watch(lecturasProvider(vehiculoId).future);
+    lecturas = [
+      for (final l in lecturasRaw)
+        (fecha: l.fecha, kilometraje: l.kilometraje),
+    ];
+  } catch (_) {
+    lecturas = null;
+  }
+
   return AnaliticaVehiculo.calcular(
     vehiculo: vehiculo,
     plan: plan,
     registros: registros,
     kmPorDia: kmPorDia,
+    lecturas: lecturas,
   );
 });
 
@@ -946,5 +993,7 @@ PlanMantenimiento _generarPlanBaseLocal(Vehiculo vehiculo) {
     fechaGeneracion: DateTime.now(),
     items: items,
     alertasIngenieria: alertas,
+    // Plan base local = fallback sin investigación IA: intervalos genéricos.
+    requiereReview: true,
   );
 }

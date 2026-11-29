@@ -2,9 +2,11 @@ package cuentas
 
 import (
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/carmain/servidor-go/shared"
 	"github.com/gin-gonic/gin"
@@ -19,6 +21,10 @@ const (
 type Handler struct {
 	Store           *Store
 	OnCerrarSesiones func(codigos []string)
+
+	// Backups almacena los backups en la nube por cuenta (M-2 Plus).
+	// nil = función deshabilitada (503).
+	Backups *BackupStore
 }
 
 func NewHandler(store *Store) *Handler {
@@ -305,4 +311,94 @@ func (h *Handler) RegistrarInteresHandler(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusCreated, gin.H{"ok": true})
+}
+
+// ─────────────────── Backup en la nube (M-2 fase Plus) ───────────────────
+
+// backupNubeRequerido valida que la cuenta tenga el entitlement y que el
+// almacén esté configurado. Responde la petición si algo falla.
+func (h *Handler) backupNubeRequerido(c *gin.Context) (bool, bool) {
+	cuenta, ok := DesdeContext(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "sesión inválida"})
+		return false, false
+	}
+	if !cuenta.Entitlements.BackupNube {
+		c.JSON(http.StatusForbidden, gin.H{
+			"error": "El backup en la nube es parte de CarMain Plus.",
+			"code":  "BACKUP_REQUIRES_PLUS",
+		})
+		return false, false
+	}
+	if h.Backups == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{
+			"error": "Backup en la nube no configurado en este servidor",
+		})
+		return false, false
+	}
+	return true, true
+}
+
+// GuardarBackupHandler maneja POST /api/cuenta/backup: guarda el JSON de
+// respaldo del garaje del usuario (máx 2 MB).
+func (h *Handler) GuardarBackupHandler(c *gin.Context) {
+	if _, ok := h.backupNubeRequerido(c); !ok {
+		return
+	}
+	cuenta, _ := DesdeContext(c)
+
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, TamMaxBackupNube)
+	data, err := io.ReadAll(c.Request.Body)
+	if err != nil || len(data) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "backup vacío o demasiado grande (máx 2 MB)"})
+		return
+	}
+
+	if err := h.Backups.Guardar(cuenta.ID, data); err != nil {
+		log.Printf("[cuentas] error guardando backup de %s: %v", cuenta.ID, err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "no se pudo guardar el backup"})
+		return
+	}
+
+	c.JSON(http.StatusCreated, gin.H{
+		"ok":         true,
+		"tamanoBytes": len(data),
+		"guardadoEn": time.Now().UTC(),
+	})
+}
+
+// ObtenerBackupHandler maneja GET /api/cuenta/backup: retorna el último
+// backup guardado del usuario (404 si nunca ha guardado).
+func (h *Handler) ObtenerBackupHandler(c *gin.Context) {
+	if _, ok := h.backupNubeRequerido(c); !ok {
+		return
+	}
+	cuenta, _ := DesdeContext(c)
+
+	data, err := h.Backups.Leer(cuenta.ID)
+	if err != nil {
+		log.Printf("[cuentas] error leyendo backup de %s: %v", cuenta.ID, err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "no se pudo leer el backup"})
+		return
+	}
+	if data == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "no hay backup guardado para tu cuenta"})
+		return
+	}
+
+	c.Data(http.StatusOK, "application/json", data)
+}
+
+// EliminarBackupHandler maneja DELETE /api/cuenta/backup.
+func (h *Handler) EliminarBackupHandler(c *gin.Context) {
+	if _, ok := h.backupNubeRequerido(c); !ok {
+		return
+	}
+	cuenta, _ := DesdeContext(c)
+
+	if err := h.Backups.Eliminar(cuenta.ID); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "no se pudo eliminar el backup"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true})
 }

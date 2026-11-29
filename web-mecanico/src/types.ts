@@ -133,6 +133,12 @@ export interface SesionPublicaRespuesta {
   expiraEn: string;
   consultadaEn?: string;
   snapshot: SnapshotV1;
+  /** M-8: respuesta del dueño a la propuesta del taller (si ya decidió). */
+  respuesta?: {
+    propuestaId: string;
+    estado: 'aceptada' | 'rechazada';
+    respondidaEn: string;
+  };
 }
 
 export interface PropuestaItemRealizado {

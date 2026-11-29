@@ -198,27 +198,15 @@ class _RegistroRow extends ConsumerWidget {
   }
 
   Future<void> _confirmarEliminar(BuildContext context, WidgetRef ref) async {
-    final confirmar = await showCupertinoDialog<bool>(
+    final confirmar = await mostrarConfirmacionAdaptativa(
       context: context,
-      builder: (ctx) => CupertinoAlertDialog(
-        title: const Text('Eliminar registro'),
-        content: const Text(
+      titulo: 'Eliminar registro',
+      mensaje:
           '¿Deseas eliminar este registro de mantenimiento? El plan y las estadísticas se recalcularán automáticamente.',
-        ),
-        actions: [
-          CupertinoDialogAction(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancelar'),
-          ),
-          CupertinoDialogAction(
-            isDestructiveAction: true,
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Eliminar'),
-          ),
-        ],
-      ),
+      textoConfirmar: 'Eliminar',
+      esDestructivo: true,
     );
-    if (confirmar == true) {
+    if (confirmar) {
       await ref.read(eliminarRegistroProvider((
         registroId: registro.id,
         vehiculoId: registro.vehiculoId,

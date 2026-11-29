@@ -23,6 +23,11 @@ class Vehiculos extends Table {
   TextColumn get fotoPath => text().nullable()();
   TextColumn get placa => text().nullable()();
   DateTimeColumn get fechaMatricula => dateTime().nullable()();
+
+  /// M-13: vehículo archivado (vendido/retirado). Se conserva TODO el
+  /// historial — es valor de reventa (pasaporte digital) — pero sale del
+  /// flujo activo del garaje.
+  BoolColumn get archivado => boolean().withDefault(const Constant(false))();
   DateTimeColumn get createdAt => dateTime().withDefault(currentDateAndTime)();
   DateTimeColumn get updatedAt => dateTime().withDefault(currentDateAndTime)();
 
@@ -121,6 +126,33 @@ class PropuestasRecibidas extends Table {
   TextColumn get estado => text().withDefault(const Constant('pendiente'))(); // 'pendiente' | 'aceptada' | 'rechazada'
   DateTimeColumn get recibidaEn => dateTime()();
   DateTimeColumn get procesadaEn => dateTime().nullable()();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
+/// Obligaciones legales del vehículo con vencimiento por fecha (M-5):
+/// SOAT, RTM (revisión técnico-mecánica), rodamiento, etc. Colombia:
+/// multas reales por dejarlos vencer — el recordatorio con más dientes
+/// del mercado local.
+@TableIndex(
+  name: 'idx_obligaciones_vehiculo_vence',
+  columns: {#vehiculoId, #venceEn},
+)
+@DataClassName('ObligacionRow')
+class Obligaciones extends Table {
+  TextColumn get id => text()();
+  TextColumn get vehiculoId => text()();
+
+  /// 'soat' | 'rtm' | 'rodamiento' | 'otro'
+  TextColumn get tipo => text()();
+
+  /// Fecha de vencimiento de la obligación.
+  DateTimeColumn get venceEn => dateTime()();
+
+  /// Nota opcional (p. ej. aseguradora, número de póliza).
+  TextColumn get notas => text().nullable()();
+  DateTimeColumn get createdAt => dateTime().withDefault(currentDateAndTime)();
 
   @override
   Set<Column> get primaryKey => {id};

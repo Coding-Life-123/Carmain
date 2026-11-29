@@ -1,4 +1,4 @@
-var I=Object.defineProperty;var j=(o,e,a)=>e in o?I(o,e,{enumerable:!0,configurable:!0,writable:!0,value:a}):o[e]=a;var k=(o,e,a)=>j(o,typeof e!="symbol"?e+"":e,a);(function(){const e=document.createElement("link").relList;if(e&&e.supports&&e.supports("modulepreload"))return;for(const s of document.querySelectorAll('link[rel="modulepreload"]'))i(s);new MutationObserver(s=>{for(const l of s)if(l.type==="childList")for(const d of l.addedNodes)d.tagName==="LINK"&&d.rel==="modulepreload"&&i(d)}).observe(document,{childList:!0,subtree:!0});function a(s){const l={};return s.integrity&&(l.integrity=s.integrity),s.referrerPolicy&&(l.referrerPolicy=s.referrerPolicy),s.crossOrigin==="use-credentials"?l.credentials="include":s.crossOrigin==="anonymous"?l.credentials="omit":l.credentials="same-origin",l}function i(s){if(s.ep)return;s.ep=!0;const l=a(s);fetch(s.href,l)}})();class h extends Error{constructor(a,i){super(a);k(this,"status");this.status=i,this.name="ApiError"}}async function L(o){const e=await fetch(`/api/sesion/${encodeURIComponent(o)}`,{headers:{Accept:"application/json"}});if(!e.ok)throw e.status===404?new h("La sesión no existe o ya ha expirado.",404):e.status===429?new h("Demasiadas solicitudes. Por favor espera un momento.",429):new h(`Error del servidor (${e.status})`,e.status);return e.json()}async function C(o,e){const a=await fetch(`/api/sesion/${encodeURIComponent(o)}/propuesta`,{method:"POST",headers:{"Content-Type":"application/json",Accept:"application/json"},body:JSON.stringify(e)});if(!a.ok){if(a.status===413)throw new h("El tamaño del reporte excede el límite permitido (64 KB).",413);if(a.status===404)throw new h("La sesión ya no está activa para recibir propuestas.",404);const i=await a.json().catch(()=>({}));throw new h(i.error||`Error enviando propuesta (${a.status})`,a.status)}return a.json()}function A(o,e){return e==="severo"?o.intervaloSeveroKm??Math.round(o.intervaloKm*.7):o.intervaloKm}function z(o,e){if(!(o.intervaloMeses===void 0||o.intervaloMeses===null))return e==="severo"?Math.floor(o.intervaloMeses/2):o.intervaloMeses}function P(o,e){const a=new Date(o.getTime()),i=a.getDate();a.setDate(1),a.setMonth(a.getMonth()+e);const s=new Date(a.getFullYear(),a.getMonth()+1,0).getDate();return a.setDate(Math.min(i,s)),a}function D(o,e,a){if(e>0&&(o.ultimaVezKm===void 0||o.ultimaVezKm===null)&&(o.ultimaVezFecha===void 0||o.ultimaVezFecha===null))return"desconocido";const i=A(o,a),s=z(o,a),l=o.ultimaVezKm??0,d=e-l,f=i-d,x=Math.min(Math.max(Math.round(i*.12),500),1e4);let u=!1,m=!1;f<=0?u=!0:f<=x&&(m=!0);let p=!1,g=!1;if(s!==void 0&&o.ultimaVezFecha){const r=new Date(o.ultimaVezFecha);if(!isNaN(r.getTime())){const v=P(r,s),b=new Date,S=Math.floor((v.getTime()-b.getTime())/(1e3*60*60*24));S<=0?p=!0:S<=35&&(g=!0)}}return u||p?"vencido":m||g?"proximo":"ok"}function y(o){const e=Math.round(o).toString().split("");let a="";for(let i=0;i<e.length;i++)i>0&&(e.length-i)%3===0&&(a+="."),a+=e[i];return a}function T(o){return o<0?`-$ ${y(Math.abs(o))}`:`$ ${y(o)}`}function $(o){return`${y(o)} km`}const t={codigoOToken:null,cargando:!1,error:null,sesion:null,tab:"plan",filtroEstado:"todos",busqueda:"",itemsSeleccionados:new Map,modalAbierto:!1,propuestaEnviando:!1,propuestaExito:!1,propuestaError:null,kmServicio:"",fechaServicio:new Date().toISOString().split("T")[0],taller:"",mecanico:"",costo:null,costoTexto:"",notas:"",mostrarFormExtra:!1,extraCategoria:"motor",extraComponente:"motor",extraDescripcion:""},w=document.getElementById("app");function O(){const o=new URLSearchParams(window.location.search),e=o.get("s")||o.get("token"),a=o.get("c")||o.get("codigo");if((e||a)&&window.history.replaceState({},"",window.location.pathname),e)t.codigoOToken=e,E(e);else if(a)t.codigoOToken=a,E(a);else{const i=window.location.pathname.split("/").filter(Boolean),s=i.indexOf("m");if(s!==-1&&i[s+1]){const l=i[s+1];t.codigoOToken=l,E(l)}else c()}}async function E(o){t.cargando=!0,t.error=null,c();try{const e=await L(o);t.sesion=e,t.kmServicio=e.snapshot.vehiculo.kilometrajeActual,t.cargando=!1,c()}catch(e){t.cargando=!1,e instanceof h?t.error=e.message:t.error="No se pudo conectar con el servidor. Verifica tu conexión.",c()}}function B(o){const a=new Date(o).getTime()-Date.now();if(a<=0)return"Expirada";const i=Math.floor(a/6e4);if(i<60)return`Expira en ${i}m`;const s=Math.floor(i/60);return s<24?`Expira en ${s}h ${i%60}m`:`Expira en ${Math.floor(s/24)}d`}function n(o){return String(o??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;")}function M(o,e,a){const i=String(o??"");return e.includes(i)?i:a}function V(){if(typeof crypto<"u"&&typeof crypto.randomUUID=="function")return crypto.randomUUID();const o=new Uint8Array(16);typeof crypto<"u"&&typeof crypto.getRandomValues=="function"&&crypto.getRandomValues(o),o[6]=o[6]&15|64,o[8]=o[8]&63|128;const e=Array.from(o,a=>a.toString(16).padStart(2,"0")).join("");return`${e.slice(0,8)}-${e.slice(8,12)}-${e.slice(12,16)}-${e.slice(16,20)}-${e.slice(20)}`}function F(o){t.itemsSeleccionados.has(o.id)?t.itemsSeleccionados.delete(o.id):t.itemsSeleccionados.set(o.id,{itemId:o.id,categoria:o.categoria,componenteAplica:o.componenteAplica,descripcion:o.descripcion}),c()}function N(o){t.itemsSeleccionados.delete(o),c()}function U(){const o=t.extraDescripcion.trim();if(!o)return;const e=`extra-${Date.now()}`;t.itemsSeleccionados.set(e,{categoria:t.extraCategoria,componenteAplica:t.extraComponente,descripcion:o}),t.extraDescripcion="",t.mostrarFormExtra=!1,c()}async function K(){if(!t.sesion||!t.codigoOToken)return;const o=typeof t.kmServicio=="number"?t.kmServicio:Number(t.kmServicio);if(isNaN(o)||o<0){t.propuestaError="Ingresa un kilometraje válido.",c();return}const e=t.sesion.snapshot.vehiculo.kilometrajeActual;if(o<e){t.propuestaError=`El kilometraje (${$(o)}) no puede ser menor al actual (${$(e)}).`,c();return}if(t.itemsSeleccionados.size===0){t.propuestaError="Debes marcar o agregar al menos un trabajo realizado.",c();return}t.propuestaEnviando=!0,t.propuestaError=null,c();try{const a=Array.from(t.itemsSeleccionados.values()),i={schema:1,id:V(),creadaEn:new Date().toISOString(),mecanico:{taller:t.taller.trim()||void 0,nombre:t.mecanico.trim()||void 0},kilometraje:o,fecha:t.fechaServicio,costo:t.costo??void 0,moneda:"COP",notas:t.notas.trim()||void 0,itemsRealizados:a};await C(t.codigoOToken,i),t.propuestaEnviando=!1,t.propuestaExito=!0,c()}catch(a){t.propuestaEnviando=!1,a instanceof h?t.propuestaError=a.message:t.propuestaError="Error al enviar el reporte. Verifica tu conexión e inténtalo de nuevo.",c()}}function q(){return`
+var j=Object.defineProperty;var L=(o,e,a)=>e in o?j(o,e,{enumerable:!0,configurable:!0,writable:!0,value:a}):o[e]=a;var k=(o,e,a)=>L(o,typeof e!="symbol"?e+"":e,a);(function(){const e=document.createElement("link").relList;if(e&&e.supports&&e.supports("modulepreload"))return;for(const s of document.querySelectorAll('link[rel="modulepreload"]'))i(s);new MutationObserver(s=>{for(const r of s)if(r.type==="childList")for(const d of r.addedNodes)d.tagName==="LINK"&&d.rel==="modulepreload"&&i(d)}).observe(document,{childList:!0,subtree:!0});function a(s){const r={};return s.integrity&&(r.integrity=s.integrity),s.referrerPolicy&&(r.referrerPolicy=s.referrerPolicy),s.crossOrigin==="use-credentials"?r.credentials="include":s.crossOrigin==="anonymous"?r.credentials="omit":r.credentials="same-origin",r}function i(s){if(s.ep)return;s.ep=!0;const r=a(s);fetch(s.href,r)}})();class h extends Error{constructor(a,i){super(a);k(this,"status");this.status=i,this.name="ApiError"}}async function C(o){const e=await fetch(`/api/sesion/${encodeURIComponent(o)}`,{headers:{Accept:"application/json"}});if(!e.ok)throw e.status===404?new h("La sesión no existe o ya ha expirado.",404):e.status===429?new h("Demasiadas solicitudes. Por favor espera un momento.",429):new h(`Error del servidor (${e.status})`,e.status);return e.json()}async function P(o,e){const a=await fetch(`/api/sesion/${encodeURIComponent(o)}/propuesta`,{method:"POST",headers:{"Content-Type":"application/json",Accept:"application/json"},body:JSON.stringify(e)});if(!a.ok){if(a.status===413)throw new h("El tamaño del reporte excede el límite permitido (64 KB).",413);if(a.status===404)throw new h("La sesión ya no está activa para recibir propuestas.",404);const i=await a.json().catch(()=>({}));throw new h(i.error||`Error enviando propuesta (${a.status})`,a.status)}return a.json()}function z(o,e){return e==="severo"?o.intervaloSeveroKm??Math.round(o.intervaloKm*.7):o.intervaloKm}function A(o,e){if(!(o.intervaloMeses===void 0||o.intervaloMeses===null))return e==="severo"?Math.floor(o.intervaloMeses/2):o.intervaloMeses}function D(o,e){const a=new Date(o.getTime()),i=a.getDate();a.setDate(1),a.setMonth(a.getMonth()+e);const s=new Date(a.getFullYear(),a.getMonth()+1,0).getDate();return a.setDate(Math.min(i,s)),a}function O(o,e,a){if(e>0&&(o.ultimaVezKm===void 0||o.ultimaVezKm===null)&&(o.ultimaVezFecha===void 0||o.ultimaVezFecha===null))return"desconocido";const i=z(o,a),s=A(o,a),r=o.ultimaVezKm??0,d=e-r,f=i-d,b=Math.min(Math.max(Math.round(i*.12),500),1e4);let m=!1,v=!1;f<=0?m=!0:f<=b&&(v=!0);let u=!1,g=!1;if(s!==void 0&&o.ultimaVezFecha){const p=new Date(o.ultimaVezFecha);if(!isNaN(p.getTime())){const l=D(p,s),x=new Date,E=Math.floor((l.getTime()-x.getTime())/(1e3*60*60*24)),I=Math.min(Math.max(Math.round(s*30.4375*.12),7),45);E<=0?u=!0:E<=I&&(g=!0)}}return m||u?"vencido":v||g?"proximo":"ok"}function y(o){const e=Math.round(o).toString().split("");let a="";for(let i=0;i<e.length;i++)i>0&&(e.length-i)%3===0&&(a+="."),a+=e[i];return a}function M(o){return o<0?`-$ ${y(Math.abs(o))}`:`$ ${y(o)}`}function $(o){return`${y(o)} km`}const t={codigoOToken:null,cargando:!1,error:null,sesion:null,tab:"plan",filtroEstado:"todos",busqueda:"",itemsSeleccionados:new Map,modalAbierto:!1,propuestaEnviando:!1,propuestaExito:!1,propuestaError:null,kmServicio:"",fechaServicio:new Date().toISOString().split("T")[0],taller:"",mecanico:"",costo:null,costoTexto:"",notas:"",mostrarFormExtra:!1,extraCategoria:"motor",extraComponente:"motor",extraDescripcion:""},S=document.getElementById("app");function B(){const o=new URLSearchParams(window.location.search),e=o.get("s")||o.get("token"),a=o.get("c")||o.get("codigo");if((e||a)&&window.history.replaceState({},"",window.location.pathname),e)t.codigoOToken=e,w(e);else if(a)t.codigoOToken=a,w(a);else{const i=window.location.pathname.split("/").filter(Boolean),s=i.indexOf("m");if(s!==-1&&i[s+1]){const r=i[s+1];t.codigoOToken=r,w(r)}else c()}}async function w(o){t.cargando=!0,t.error=null,c();try{const e=await C(o);t.sesion=e,t.kmServicio=e.snapshot.vehiculo.kilometrajeActual,t.cargando=!1,c()}catch(e){t.cargando=!1,e instanceof h?t.error=e.message:t.error="No se pudo conectar con el servidor. Verifica tu conexión.",c()}}function F(o){const a=new Date(o).getTime()-Date.now();if(a<=0)return"Expirada";const i=Math.floor(a/6e4);if(i<60)return`Expira en ${i}m`;const s=Math.floor(i/60);return s<24?`Expira en ${s}h ${i%60}m`:`Expira en ${Math.floor(s/24)}d`}function n(o){return String(o??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;")}function T(o,e,a){const i=String(o??"");return e.includes(i)?i:a}function V(){if(typeof crypto<"u"&&typeof crypto.randomUUID=="function")return crypto.randomUUID();const o=new Uint8Array(16);typeof crypto<"u"&&typeof crypto.getRandomValues=="function"&&crypto.getRandomValues(o),o[6]=o[6]&15|64,o[8]=o[8]&63|128;const e=Array.from(o,a=>a.toString(16).padStart(2,"0")).join("");return`${e.slice(0,8)}-${e.slice(8,12)}-${e.slice(12,16)}-${e.slice(16,20)}-${e.slice(20)}`}function N(o){t.itemsSeleccionados.has(o.id)?t.itemsSeleccionados.delete(o.id):t.itemsSeleccionados.set(o.id,{itemId:o.id,categoria:o.categoria,componenteAplica:o.componenteAplica,descripcion:o.descripcion}),c()}function U(o){t.itemsSeleccionados.delete(o),c()}function K(){const o=t.extraDescripcion.trim();if(!o)return;const e=`extra-${Date.now()}`;t.itemsSeleccionados.set(e,{categoria:t.extraCategoria,componenteAplica:t.extraComponente,descripcion:o}),t.extraDescripcion="",t.mostrarFormExtra=!1,c()}async function R(){if(!t.sesion||!t.codigoOToken)return;const o=typeof t.kmServicio=="number"?t.kmServicio:Number(t.kmServicio);if(isNaN(o)||o<0){t.propuestaError="Ingresa un kilometraje válido.",c();return}const e=t.sesion.snapshot.vehiculo.kilometrajeActual;if(o<e){t.propuestaError=`El kilometraje (${$(o)}) no puede ser menor al actual (${$(e)}).`,c();return}if(t.itemsSeleccionados.size===0){t.propuestaError="Debes marcar o agregar al menos un trabajo realizado.",c();return}t.propuestaEnviando=!0,t.propuestaError=null,c();try{const a=Array.from(t.itemsSeleccionados.values()),i={schema:1,id:V(),creadaEn:new Date().toISOString(),mecanico:{taller:t.taller.trim()||void 0,nombre:t.mecanico.trim()||void 0},kilometraje:o,fecha:t.fechaServicio,costo:t.costo??void 0,moneda:"COP",notas:t.notas.trim()||void 0,itemsRealizados:a};await P(t.codigoOToken,i),t.propuestaEnviando=!1,t.propuestaExito=!0,c()}catch(a){t.propuestaEnviando=!1,a instanceof h?t.propuestaError=a.message:t.propuestaError="Error al enviar el reporte. Verifica tu conexión e inténtalo de nuevo.",c()}}function q(){return`
     <div class="container">
       <header class="top-bar">
         <div class="brand">
@@ -39,13 +39,13 @@ var I=Object.defineProperty;var j=(o,e,a)=>e in o?I(o,e,{enumerable:!0,configura
         </div>
       </div>
     </div>
-  `}function R(){return`
+  `}function H(){return`
     <div class="container" style="text-align: center; padding-top: 80px;">
       <div class="brand-logo" style="margin: 0 auto 20px auto; width: 44px; height: 44px; font-size: 22px;">C</div>
       <div class="spinner"></div>
       <p style="color: var(--text-muted); font-size: 14px; margin-top: 16px;">Cargando ficha del vehículo...</p>
     </div>
-  `}function H(){return`
+  `}function J(){return`
     <div class="container" style="padding-top: 40px;">
       <div class="card ingreso-box">
         <div style="font-size: 40px; margin-bottom: 12px;">⚠</div>
@@ -62,8 +62,17 @@ var I=Object.defineProperty;var j=(o,e,a)=>e in o?I(o,e,{enumerable:!0,configura
         </button>
       </div>
     </div>
-  `}function J(){const o=t.sesion,e=o.snapshot.vehiculo,a=o.snapshot.plan,i=o.snapshot.historial||[],s=a.items.map(r=>({item:r,estado:D(r,e.kilometrajeActual,e.tipoUso),intKm:A(r,e.tipoUso),intMeses:z(r,e.tipoUso)})),l=s.filter(r=>r.estado==="vencido").length,d=s.filter(r=>r.estado==="proximo").length,f=s.filter(r=>r.estado==="ok").length,x=s.filter(r=>r.estado==="desconocido").length,u=a.alertasIngenieria||[],m=t.busqueda.toLowerCase().trim(),p=s.filter(r=>t.filtroEstado!=="todos"&&r.estado!==t.filtroEstado?!1:m?r.item.descripcion.toLowerCase().includes(m)||r.item.categoria.toLowerCase().includes(m):!0).sort((r,v)=>{const b={vencido:0,proximo:1,desconocido:2,ok:3};return b[r.estado]-b[v.estado]}),g=B(o.expiraEn);return`
+  `}function W(){const o=t.sesion,e=o.snapshot.vehiculo,a=o.snapshot.plan,i=o.snapshot.historial||[],s=a.items.map(l=>({item:l,estado:O(l,e.kilometrajeActual,e.tipoUso),intKm:z(l,e.tipoUso),intMeses:A(l,e.tipoUso)})),r=s.filter(l=>l.estado==="vencido").length,d=s.filter(l=>l.estado==="proximo").length,f=s.filter(l=>l.estado==="ok").length,b=s.filter(l=>l.estado==="desconocido").length,m=a.alertasIngenieria||[],v=t.busqueda.toLowerCase().trim(),u=s.filter(l=>t.filtroEstado!=="todos"&&l.estado!==t.filtroEstado?!1:v?l.item.descripcion.toLowerCase().includes(v)||l.item.categoria.toLowerCase().includes(v):!0).sort((l,x)=>{const E={vencido:0,proximo:1,desconocido:2,ok:3};return E[l.estado]-E[x.estado]}),g=F(o.expiraEn);return`
     <div class="container">
+      ${o.respuesta?`
+      <div class="card" style="border-left: 4px solid ${o.respuesta.estado==="aceptada"?"#10B981":"#EF4444"}; padding: 14px 16px; margin-bottom: 14px;">
+        <div style="font-weight: 700; font-size: 14px;">
+          ${o.respuesta.estado==="aceptada"?"✅":"🚫"} El dueño ${o.respuesta.estado==="aceptada"?"aceptó tu propuesta":"rechazó tu propuesta"}
+        </div>
+        <div style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">
+          ${new Date(o.respuesta.respondidaEn).toLocaleDateString("es-CO")}
+        </div>
+      </div>`:""}
       <!-- Top Bar -->
       <header class="top-bar">
         <div class="brand">
@@ -138,18 +147,18 @@ var I=Object.defineProperty;var j=(o,e,a)=>e in o?I(o,e,{enumerable:!0,configura
       </div>
 
       <!-- Alertas de Ingeniería (si existen) -->
-      ${u.length>0?`
+      ${m.length>0?`
         <div class="card" style="border-color: rgba(245, 158, 11, 0.4);">
           <div class="card-title" style="color: var(--warning);">
             <span>⚠ Alertas de Swap / Vigilancia Técnica</span>
-            <span class="count-badge proximo">${u.length}</span>
+            <span class="count-badge proximo">${m.length}</span>
           </div>
-          ${u.map(r=>`
-            <div class="alerta-box ${M(r.severidad,["alta","media","recomendacion"],"media")}">
-              <div class="alerta-titulo">${n(r.titulo)}</div>
-              <div class="alerta-desc"><strong>Vector:</strong> ${n(r.vector)} · <strong>Componente:</strong> ${n(r.componenteAfectado)}</div>
-              <div class="alerta-desc" style="margin-top: 4px;">${n(r.diagnostico)}</div>
-              ${r.recomendacionUpgrade?`<div class="alerta-desc" style="margin-top: 4px; color: var(--primary);"><strong>Recomendación:</strong> ${n(r.recomendacionUpgrade)}</div>`:""}
+          ${m.map(l=>`
+            <div class="alerta-box ${T(l.severidad,["alta","media","recomendacion"],"media")}">
+              <div class="alerta-titulo">${n(l.titulo)}</div>
+              <div class="alerta-desc"><strong>Vector:</strong> ${n(l.vector)} · <strong>Componente:</strong> ${n(l.componenteAfectado)}</div>
+              <div class="alerta-desc" style="margin-top: 4px;">${n(l.diagnostico)}</div>
+              ${l.recomendacionUpgrade?`<div class="alerta-desc" style="margin-top: 4px; color: var(--primary);"><strong>Recomendación:</strong> ${n(l.recomendacionUpgrade)}</div>`:""}
             </div>
           `).join("")}
         </div>
@@ -167,8 +176,8 @@ var I=Object.defineProperty;var j=(o,e,a)=>e in o?I(o,e,{enumerable:!0,configura
         `:""}
       </div>
 
-      ${t.tab==="plan"?W(p,l,d,f,x):""}
-      ${t.tab==="historial"?X(i):""}
+      ${t.tab==="plan"?X(u,r,d,f,b):""}
+      ${t.tab==="historial"?Y(i):""}
 
       <!-- Barra Flotante Inferior -->
       <div class="bottom-bar">
@@ -181,9 +190,9 @@ var I=Object.defineProperty;var j=(o,e,a)=>e in o?I(o,e,{enumerable:!0,configura
       </div>
 
       <!-- Modal de Propuesta -->
-      ${t.modalAbierto?Y():""}
+      ${t.modalAbierto?G():""}
     </div>
-  `}function W(o,e,a,i,s){return`
+  `}function X(o,e,a,i,s){return`
     <!-- Filtros de Urgencia -->
     <div class="filtro-tabs">
       <button class="tab-btn ${t.filtroEstado==="todos"?"activo":""}" data-filtro="todos">
@@ -220,25 +229,25 @@ var I=Object.defineProperty;var j=(o,e,a)=>e in o?I(o,e,{enumerable:!0,configura
         <div class="card empty-state">
           No se encontraron ítems de mantenimiento para este filtro.
         </div>
-      `:o.map(({item:l,estado:d,intKm:f,intMeses:x})=>{const u=t.itemsSeleccionados.has(l.id),m=M(d,["vencido","proximo","ok","desconocido"],"desconocido"),p=l.ultimaVezKm!==void 0&&l.ultimaVezKm!==null?f-(t.sesion.snapshot.vehiculo.kilometrajeActual-l.ultimaVezKm):null;let g=`Cada ${y(f)} km`;x&&(g+=` o ${x} meses`);let r="";return d==="vencido"&&p!==null&&p<0?r=`Vencido hace ${y(Math.abs(p))} km`:d==="proximo"&&p!==null?r=`Faltan ${y(p)} km`:d==="ok"?r=p!==null?`Al día (faltan ${y(p)} km)`:"Al día":r="Sin registro previo de cambio",`
-          <div class="checklist-item ${u?"seleccionado":""}" data-item-id="${n(l.id)}">
+      `:o.map(({item:r,estado:d,intKm:f,intMeses:b})=>{const m=t.itemsSeleccionados.has(r.id),v=T(d,["vencido","proximo","ok","desconocido"],"desconocido"),u=r.ultimaVezKm!==void 0&&r.ultimaVezKm!==null?f-(t.sesion.snapshot.vehiculo.kilometrajeActual-r.ultimaVezKm):null;let g=`Cada ${y(f)} km`;b&&(g+=` o ${b} meses`);let p="";return d==="vencido"&&u!==null&&u<0?p=`Vencido hace ${y(Math.abs(u))} km`:d==="proximo"&&u!==null?p=`Faltan ${y(u)} km`:d==="ok"?p=u!==null?`Al día (faltan ${y(u)} km)`:"Al día":p="Sin registro previo de cambio",`
+          <div class="checklist-item ${m?"seleccionado":""}" data-item-id="${n(r.id)}">
             <div class="checkbox-custom">
-              ${u?"✔":""}
+              ${m?"✔":""}
             </div>
             <div style="flex: 1; min-width: 0;">
               <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;">
-                <span class="item-desc">${n(l.descripcion)}</span>
-                <span class="estado-pill estado-${m}">
+                <span class="item-desc">${n(r.descripcion)}</span>
+                <span class="estado-pill estado-${v}">
                   ${d==="vencido"?"⚠ Vencido":d==="proximo"?"⏱ Próximo":d==="ok"?"✔ Al día":"❔ Sin registro"}
                 </span>
               </div>
               <div class="item-meta" style="margin-top: 4px;">
                 <span>${n(g)}</span>
                 <span style="font-weight: 600; color: ${d==="vencido"?"#FCA5A5":d==="proximo"?"#FCD34D":"inherit"};">
-                  ${n(r)}
+                  ${n(p)}
                 </span>
               </div>
-              ${l.esVigilanciaSwap?`
+              ${r.esVigilanciaSwap?`
                 <div style="margin-top: 4px;">
                   <span class="chip chip-swap" style="font-size: 11px; padding: 2px 8px;">Vigilancia Swap</span>
                 </div>
@@ -247,7 +256,7 @@ var I=Object.defineProperty;var j=(o,e,a)=>e in o?I(o,e,{enumerable:!0,configura
           </div>
         `}).join("")}
     </div>
-  `}function X(o){return`
+  `}function Y(o){return`
     <div style="display: flex; flex-direction: column; gap: 12px; margin-top: 10px;">
       ${o.map(e=>`
         <div class="card" style="margin-bottom: 0;">
@@ -270,13 +279,13 @@ var I=Object.defineProperty;var j=(o,e,a)=>e in o?I(o,e,{enumerable:!0,configura
 
           ${e.costo?`
             <div style="margin-top: 8px; font-size: 13px; font-weight: 600; color: var(--primary);">
-              Costo: ${n(T(e.costo))}
+              Costo: ${n(M(e.costo))}
             </div>
           `:""}
         </div>
       `).join("")}
     </div>
-  `}function Y(){if(t.propuestaExito)return`
+  `}function G(){if(t.propuestaExito)return`
       <div class="modal-overlay">
         <div class="modal-content">
           <div class="success-card">
@@ -395,11 +404,11 @@ var I=Object.defineProperty;var j=(o,e,a)=>e in o?I(o,e,{enumerable:!0,configura
             </div>
           `:`
             <div style="display: flex; flex-direction: column; gap: 6px; max-height: 200px; overflow-y: auto;">
-              ${i.map(([s,l])=>`
+              ${i.map(([s,r])=>`
                 <div style="display: flex; justify-content: space-between; align-items: center; background: var(--surface-card); padding: 8px 12px; border-radius: var(--radius-sm); font-size: 13px; border: 1px solid var(--border);">
                   <div>
-                    <span style="font-weight: 600;">${n(l.descripcion)}</span>
-                    <span style="font-size: 11px; color: var(--text-muted); margin-left: 6px;">[${n(l.categoria)}]</span>
+                    <span style="font-weight: 600;">${n(r.descripcion)}</span>
+                    <span style="font-size: 11px; color: var(--text-muted); margin-left: 6px;">[${n(r.categoria)}]</span>
                   </div>
                   <button class="btn-eliminar-item" data-id="${n(s)}" style="background: none; border: none; color: var(--danger); cursor: pointer; font-size: 15px; padding: 2px 6px;">✕</button>
                 </div>
@@ -472,4 +481,4 @@ var I=Object.defineProperty;var j=(o,e,a)=>e in o?I(o,e,{enumerable:!0,configura
         </div>
       </div>
     </div>
-  `}function c(){if(t.cargando){w.innerHTML=R();return}if(t.error){w.innerHTML=H(),Q();return}if(!t.sesion){w.innerHTML=q(),G();return}w.innerHTML=J(),Z()}function G(){const o=document.getElementById("form-ingreso"),e=document.getElementById("input-codigo");e&&(e.focus(),e.addEventListener("input",()=>{e.value=e.value.toUpperCase().trim()})),o==null||o.addEventListener("submit",a=>{if(a.preventDefault(),e&&e.value.trim().length===6){const i=e.value.trim();t.codigoOToken=i;const s=new URL(window.location.href);s.searchParams.set("c",i),window.history.pushState({},"",s.toString()),E(i)}})}function Q(){var o,e;(o=document.getElementById("btn-reintentar"))==null||o.addEventListener("click",()=>{t.codigoOToken?E(t.codigoOToken):(t.error=null,c())}),(e=document.getElementById("btn-otro-codigo"))==null||e.addEventListener("click",()=>{t.error=null,t.codigoOToken=null;const a=new URL(window.location.href);a.search="",window.history.pushState({},"",a.toString()),c()})}function Z(){var e;document.querySelectorAll(".tab-btn[data-tab]").forEach(a=>{a.addEventListener("click",()=>{t.tab=a.dataset.tab,c()})}),document.querySelectorAll(".tab-btn[data-filtro]").forEach(a=>{a.addEventListener("click",()=>{t.filtroEstado=a.dataset.filtro,c()})});const o=document.getElementById("input-busqueda");o&&o.addEventListener("input",()=>{t.busqueda=o.value,c()}),document.querySelectorAll(".checklist-item[data-item-id]").forEach(a=>{a.addEventListener("click",()=>{const i=a.dataset.itemId;if(!i||!t.sesion)return;const s=t.sesion.snapshot.plan.items.find(l=>l.id===i);s&&F(s)})}),(e=document.getElementById("btn-abrir-propuesta"))==null||e.addEventListener("click",()=>{t.modalAbierto=!0,t.propuestaExito=!1,t.propuestaError=null,c()}),t.modalAbierto&&_()}function _(){var d,f,x,u,m,p,g;(d=document.getElementById("btn-cerrar-modal"))==null||d.addEventListener("click",()=>{t.modalAbierto=!1,c()}),(f=document.getElementById("btn-cancelar-modal"))==null||f.addEventListener("click",()=>{t.modalAbierto=!1,c()}),(x=document.getElementById("btn-cerrar-exito"))==null||x.addEventListener("click",()=>{t.modalAbierto=!1,t.propuestaExito=!1,t.itemsSeleccionados.clear(),c()});const o=document.getElementById("input-propuesta-km");o==null||o.addEventListener("input",()=>{t.kmServicio=o.value?Number(o.value):""});const e=document.getElementById("input-propuesta-fecha");e==null||e.addEventListener("change",()=>{t.fechaServicio=e.value});const a=document.getElementById("input-propuesta-taller");a==null||a.addEventListener("input",()=>{t.taller=a.value});const i=document.getElementById("input-propuesta-mecanico");i==null||i.addEventListener("input",()=>{t.mecanico=i.value});const s=document.getElementById("input-propuesta-costo");s==null||s.addEventListener("input",()=>{const r=s.value.replace(/\D/g,"");if(r){const v=parseInt(r,10);t.costo=v,t.costoTexto=T(v),s.value=t.costoTexto}else t.costo=null,t.costoTexto="",s.value=""});const l=document.getElementById("input-propuesta-notas");l==null||l.addEventListener("input",()=>{t.notas=l.value}),document.querySelectorAll(".btn-eliminar-item").forEach(r=>{r.addEventListener("click",v=>{v.stopPropagation();const b=r.dataset.id;b&&N(b)})}),(u=document.getElementById("btn-toggle-extra"))==null||u.addEventListener("click",()=>{t.mostrarFormExtra=!t.mostrarFormExtra,c()}),(m=document.getElementById("btn-cancelar-extra"))==null||m.addEventListener("click",()=>{t.mostrarFormExtra=!1,c()}),(p=document.getElementById("btn-guardar-extra"))==null||p.addEventListener("click",()=>{const r=document.getElementById("input-extra-desc"),v=document.getElementById("select-extra-cat"),b=document.getElementById("select-extra-comp");r&&v&&b&&(t.extraDescripcion=r.value,t.extraCategoria=v.value,t.extraComponente=b.value,U())}),(g=document.getElementById("btn-enviar-propuesta"))==null||g.addEventListener("click",()=>{K()})}O();
+  `}function c(){if(t.cargando){S.innerHTML=H();return}if(t.error){S.innerHTML=J(),Z();return}if(!t.sesion){S.innerHTML=q(),Q();return}S.innerHTML=W(),_()}function Q(){const o=document.getElementById("form-ingreso"),e=document.getElementById("input-codigo");e&&(e.focus(),e.addEventListener("input",()=>{e.value=e.value.toUpperCase().trim()})),o==null||o.addEventListener("submit",a=>{if(a.preventDefault(),e&&e.value.trim().length===6){const i=e.value.trim();t.codigoOToken=i;const s=new URL(window.location.href);s.searchParams.set("c",i),window.history.pushState({},"",s.toString()),w(i)}})}function Z(){var o,e;(o=document.getElementById("btn-reintentar"))==null||o.addEventListener("click",()=>{t.codigoOToken?w(t.codigoOToken):(t.error=null,c())}),(e=document.getElementById("btn-otro-codigo"))==null||e.addEventListener("click",()=>{t.error=null,t.codigoOToken=null;const a=new URL(window.location.href);a.search="",window.history.pushState({},"",a.toString()),c()})}function _(){var e;document.querySelectorAll(".tab-btn[data-tab]").forEach(a=>{a.addEventListener("click",()=>{t.tab=a.dataset.tab,c()})}),document.querySelectorAll(".tab-btn[data-filtro]").forEach(a=>{a.addEventListener("click",()=>{t.filtroEstado=a.dataset.filtro,c()})});const o=document.getElementById("input-busqueda");o&&o.addEventListener("input",()=>{t.busqueda=o.value,c()}),document.querySelectorAll(".checklist-item[data-item-id]").forEach(a=>{a.addEventListener("click",()=>{const i=a.dataset.itemId;if(!i||!t.sesion)return;const s=t.sesion.snapshot.plan.items.find(r=>r.id===i);s&&N(s)})}),(e=document.getElementById("btn-abrir-propuesta"))==null||e.addEventListener("click",()=>{t.modalAbierto=!0,t.propuestaExito=!1,t.propuestaError=null,c()}),t.modalAbierto&&ee()}function ee(){var d,f,b,m,v,u,g;(d=document.getElementById("btn-cerrar-modal"))==null||d.addEventListener("click",()=>{t.modalAbierto=!1,c()}),(f=document.getElementById("btn-cancelar-modal"))==null||f.addEventListener("click",()=>{t.modalAbierto=!1,c()}),(b=document.getElementById("btn-cerrar-exito"))==null||b.addEventListener("click",()=>{t.modalAbierto=!1,t.propuestaExito=!1,t.itemsSeleccionados.clear(),c()});const o=document.getElementById("input-propuesta-km");o==null||o.addEventListener("input",()=>{t.kmServicio=o.value?Number(o.value):""});const e=document.getElementById("input-propuesta-fecha");e==null||e.addEventListener("change",()=>{t.fechaServicio=e.value});const a=document.getElementById("input-propuesta-taller");a==null||a.addEventListener("input",()=>{t.taller=a.value});const i=document.getElementById("input-propuesta-mecanico");i==null||i.addEventListener("input",()=>{t.mecanico=i.value});const s=document.getElementById("input-propuesta-costo");s==null||s.addEventListener("input",()=>{const p=s.value.replace(/\D/g,"");if(p){const l=parseInt(p,10);t.costo=l,t.costoTexto=M(l),s.value=t.costoTexto}else t.costo=null,t.costoTexto="",s.value=""});const r=document.getElementById("input-propuesta-notas");r==null||r.addEventListener("input",()=>{t.notas=r.value}),document.querySelectorAll(".btn-eliminar-item").forEach(p=>{p.addEventListener("click",l=>{l.stopPropagation();const x=p.dataset.id;x&&U(x)})}),(m=document.getElementById("btn-toggle-extra"))==null||m.addEventListener("click",()=>{t.mostrarFormExtra=!t.mostrarFormExtra,c()}),(v=document.getElementById("btn-cancelar-extra"))==null||v.addEventListener("click",()=>{t.mostrarFormExtra=!1,c()}),(u=document.getElementById("btn-guardar-extra"))==null||u.addEventListener("click",()=>{const p=document.getElementById("input-extra-desc"),l=document.getElementById("select-extra-cat"),x=document.getElementById("select-extra-comp");p&&l&&x&&(t.extraDescripcion=p.value,t.extraCategoria=l.value,t.extraComponente=x.value,K())}),(g=document.getElementById("btn-enviar-propuesta"))==null||g.addEventListener("click",()=>{R()})}B();

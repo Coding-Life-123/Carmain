@@ -220,6 +220,10 @@ void main() {
             .overrideWith((ref) => Future.value(planConAlertas)),
         registrosProvider('v-swap').overrideWith((ref) => Future.value([])),
         kmPorDiaProvider('v-swap').overrideWith((ref) => Future.value(35.0)),
+        // M-10: la analítica ahora consume lecturas de odómetro — sin este
+        // override el provider tocaría la BD real y colgaría el test.
+        lecturasProvider('v-swap').overrideWith((ref) => Future.value([])),
+        obligacionesProvider('v-swap').overrideWith((ref) => Future.value([])),
         propuestasPendientesProvider('v-swap')
             .overrideWith((ref) => Future.value([])),
       ],

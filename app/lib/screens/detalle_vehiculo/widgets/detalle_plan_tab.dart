@@ -17,7 +17,7 @@ enum _FiltroPlan { todos, urgentes, alDia, sinRegistro }
 
 /// Pestaña "Plan" del vehículo: lista agrupada estilo iOS con barras de
 /// desgaste animadas sin reinicios y toque rápido para registrar servicio.
-class DetallePlanTab extends StatefulWidget {
+class DetallePlanTab extends ConsumerStatefulWidget {
   const DetallePlanTab({
     super.key,
     required this.vehiculo,
@@ -30,10 +30,10 @@ class DetallePlanTab extends StatefulWidget {
   final ValueChanged<String> onRegistrarItem;
 
   @override
-  State<DetallePlanTab> createState() => _DetallePlanTabState();
+  ConsumerState<DetallePlanTab> createState() => _DetallePlanTabState();
 }
 
-class _DetallePlanTabState extends State<DetallePlanTab> {
+class _DetallePlanTabState extends ConsumerState<DetallePlanTab> {
   _FiltroPlan _filtro = _FiltroPlan.todos;
 
   @override
@@ -88,6 +88,35 @@ class _DetallePlanTabState extends State<DetallePlanTab> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            // M-4: el plan es un fallback genérico (sin investigación IA) —
+            // el usuario debe saber que los intervalos no están adaptados.
+            if (plan.requiereReview) ...[
+              IosGroupedCard(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                borderColor: cm.statusVencido.withValues(alpha: 0.35),
+                child: Row(
+                  children: [
+                    Icon(
+                      CupertinoIcons.exclamationmark_triangle_fill,
+                      size: 17,
+                      color: cm.statusVencido,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Plan base sin investigación IA: intervalos genéricos. '
+                        'Conéctate a internet y actualiza la configuración del '
+                        'vehículo para obtener un plan adaptado.',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: cm.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
             if (tieneItemsBajaConfianza) ...[
               IosGroupedCard(
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -223,6 +252,7 @@ class _DetallePlanTabState extends State<DetallePlanTab> {
                         tipoUso: widget.vehiculo.tipoUso,
                         onTap: () =>
                             widget.onRegistrarItem(filtrados[i].item.id),
+                        onEditarIntervalo: _editarIntervalo,
                       ),
                     ],
                   ],
@@ -238,6 +268,156 @@ class _DetallePlanTabState extends State<DetallePlanTab> {
     if (_filtro == filtro) return;
     HapticFeedback.selectionClick();
     setState(() => _filtro = filtro);
+  }
+
+  /// M--6: editar los intervalos de un ítem del plan. El valor IA queda
+  /// como referencia; el ajuste del dueño (o su mecánico) manda.
+  Future<void> _editarIntervalo(ItemMantenimiento item) async {
+    final kmCtrl = TextEditingController(text: item.intervaloKm.toString());
+    final mesesCtrl = TextEditingController(
+        text: item.intervaloMeses?.toString() ?? '');
+    final severoCtrl = TextEditingController(
+        text: item.intervaloSeveroKm?.toString() ?? '');
+
+    final confirmo = await showCupertinoDialog<bool>(
+      context: context,
+      builder: (dialogContext) => CupertinoAlertDialog(
+        title: Text('Ajustar intervalo'),
+        content: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              item.descripcion,
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Tu mecánico conoce el contexto local mejor que la IA. '
+              'El valor IA queda como referencia.',
+              style: TextStyle(fontSize: 11.5),
+            ),
+            const SizedBox(height: 12),
+            _CampoIntervalo(
+              controller: kmCtrl,
+              etiqueta: 'Cada cuántos km',
+              suffix: 'km',
+            ),
+            const SizedBox(height: 8),
+            _CampoIntervalo(
+              controller: mesesCtrl,
+              etiqueta: 'Cada cuántos meses (opcional)',
+              suffix: 'meses',
+            ),
+            const SizedBox(height: 8),
+            _CampoIntervalo(
+              controller: severoCtrl,
+              etiqueta: 'Km en uso severo (opcional)',
+              suffix: 'km',
+            ),
+          ],
+        ),
+        actions: [
+          CupertinoDialogAction(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancelar'),
+          ),
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Guardar'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmo != true) return;
+
+    final nuevoKm = int.tryParse(kmCtrl.text.trim());
+    if (nuevoKm == null || nuevoKm <= 0 || nuevoKm > 1000000) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text('Intervalo en km inválido (1 – 1.000.000).')),
+        );
+      }
+      return;
+    }
+    final nuevoMeses = int.tryParse(mesesCtrl.text.trim());
+    final nuevoSevero = int.tryParse(severoCtrl.text.trim());
+
+    final evaluado = widget.planEvaluadoAsync.value;
+    final plan = evaluado?.plan;
+    if (plan == null) return;
+
+    final itemsActualizados = plan.items.map((i) {
+      if (i.id != item.id) return i;
+      return i.copyWith(
+        intervaloKm: nuevoKm,
+        intervaloMeses:
+            (nuevoMeses != null && nuevoMeses > 0 && nuevoMeses <= 240)
+                ? nuevoMeses
+                : null,
+        intervaloSeveroKm:
+            (nuevoSevero != null && nuevoSevero > 0 && nuevoSevero <= nuevoKm)
+                ? nuevoSevero
+                : null,
+        // M-6: el ajuste manual queda marcado como fuente del usuario.
+        fuente: FuentePlan.usuario,
+      );
+    }).toList();
+
+    await ref.read(repositoryProvider).savePlan(
+          plan.copyWith(items: itemsActualizados),
+        );
+    ref.invalidate(allPlanesMapProvider);
+    ref.invalidate(planProvider(widget.vehiculo.id));
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Intervalo actualizado')),
+      );
+    }
+  }
+}
+
+/// Campo numérico compacto para el diálogo de intervalos (M-6).
+class _CampoIntervalo extends StatelessWidget {
+  const _CampoIntervalo({
+    required this.controller,
+    required this.etiqueta,
+    required this.suffix,
+  });
+
+  final TextEditingController controller;
+  final String etiqueta;
+  final String suffix;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(etiqueta,
+            style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
+        const SizedBox(height: 4),
+        CupertinoTextField(
+          controller: controller,
+          keyboardType: TextInputType.number,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          style: const TextStyle(fontSize: 14),
+          suffix: Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: Text(
+              suffix,
+              style: TextStyle(
+                fontSize: 12,
+                color: CupertinoColors.systemGrey.resolveFrom(context),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
   }
 }
 
@@ -286,11 +466,13 @@ class _PlanItemRow extends StatelessWidget {
     required this.evaluado,
     required this.tipoUso,
     required this.onTap,
+    required this.onEditarIntervalo,
   });
 
   final ItemPlanEvaluado evaluado;
   final dynamic tipoUso;
   final VoidCallback onTap;
+  final ValueChanged<ItemMantenimiento> onEditarIntervalo;
 
   @override
   Widget build(BuildContext context) {
@@ -316,6 +498,20 @@ class _PlanItemRow extends StatelessWidget {
                       fontWeight: FontWeight.w600,
                       fontSize: 15,
                     ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                // M-6: ajustar intervalo manualmente (contexto local manda).
+                GestureDetector(
+                  onTap: () => onEditarIntervalo(item),
+                  child: Icon(
+                    item.fuente == FuentePlan.usuario
+                        ? CupertinoIcons.slider_horizontal_3
+                        : CupertinoIcons.slider_horizontal_3,
+                    size: 16,
+                    color: item.fuente == FuentePlan.usuario
+                        ? cm.accent
+                        : cm.textTertiary,
                   ),
                 ),
                 const SizedBox(width: 8),

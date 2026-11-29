@@ -20,6 +20,7 @@ part 'database.g.dart';
   SesionesMecanico,
   LecturasKilometraje,
   PropuestasRecibidas,
+  Obligaciones,
 ])
 class AppDatabase extends _$AppDatabase {
   /// [executor] permite inyectar una conexión distinta — en tests, una
@@ -28,7 +29,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase([QueryExecutor? executor]) : super(executor ?? _openConnection());
 
   @override
-  int get schemaVersion => 6;
+  int get schemaVersion => 7;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -58,6 +59,13 @@ class AppDatabase extends _$AppDatabase {
             await m.createIndex(idxSesionesVehiculoActiva);
             await m.createIndex(idxLecturasVehiculoFecha);
             await m.createIndex(idxPropuestasVehiculoEstado);
+          }
+          if (from < 7) {
+            // M-13: archivado de vehículos (se conserva el historial).
+            await m.addColumn(vehiculos, vehiculos.archivado);
+            // M-5: obligaciones legales (SOAT/RTM/rodamiento).
+            await m.createTable(obligaciones);
+            await m.createIndex(idxObligacionesVehiculoVence);
           }
         },
       );

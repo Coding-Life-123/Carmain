@@ -69,17 +69,29 @@ void main() {
       expect(item.estado(10500, TipoUso.normal), EstadoItem.vencido);
     });
 
-    test('umbral proximo se activa con <= 35 dias restantes ("mes larguito")', () {
-      // 6 meses = 182.5 días. 182.5 - 160 = ~22.5 días restantes (<= 35)
-      final fechaReciente = DateTime.now().subtract(const Duration(days: 160));
+    test('umbral proximo por tiempo es proporcional al intervalo (M-16)', () {
+      // 6 meses = ~182.5 días; umbral = 12% ≈ 22 días (antes fijo 35).
+      // 182.5 - 167 = ~15.5 días restantes (<= 22) → próximo por tiempo.
+      final fechaReciente = DateTime.now().subtract(const Duration(days: 167));
       final item = _item(
         intervaloKm: 20000,
         intervaloMeses: 6,
         ultimaVezKm: 0,
         ultimaVezFecha: fechaReciente,
       );
-      // Km muy lejos (1.000 km de 20.000), pero faltan menos de 35 días
+      // Km muy lejos (1.000 km de 20.000), pero faltan menos de 22 días
       expect(item.estado(1000, TipoUso.normal), EstadoItem.proximo);
+
+      // Fuera del umbral proporcional: 182.5 - 160 = ~22.5 días > 22 → ok.
+      // (Con el umbral fijo anterior de 35 días este caso era "próximo".)
+      final fechaBorde = DateTime.now().subtract(const Duration(days: 160));
+      final itemBorde = _item(
+        intervaloKm: 20000,
+        intervaloMeses: 6,
+        ultimaVezKm: 0,
+        ultimaVezFecha: fechaBorde,
+      );
+      expect(itemBorde.estado(1000, TipoUso.normal), EstadoItem.ok);
     });
 
     test('esRecordatorioUrgente es true cuando faltan <= 15 dias', () {

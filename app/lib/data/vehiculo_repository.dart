@@ -85,6 +85,51 @@ class VehiculoRepository {
     );
   }
 
+  /// M-13: archiva (o desarchiva) un vehículo. NO borra nada — el historial
+  /// verificado es valor de reventa; archivar solo lo saca del flujo activo.
+  Future<void> archivarVehiculo(String vehiculoId, bool archivado) async {
+    await (_db.vehiculos.update()..where((t) => t.id.equals(vehiculoId))).write(
+      VehiculosCompanion(
+        archivado: Value(archivado),
+        updatedAt: Value(DateTime.now()),
+      ),
+    );
+  }
+
+  // ─────────────────── Obligaciones legales (M-5) ───────────────────
+
+  /// Obligaciones de un vehículo (SOAT/RTM/rodamiento), ordenadas por
+  /// vencimiento más próximo.
+  Future<List<ObligacionRow>> getObligaciones(String vehiculoId) async {
+    return await (_db.obligaciones.select()
+          ..where((t) => t.vehiculoId.equals(vehiculoId))
+          ..orderBy([(t) => OrderingTerm.asc(t.venceEn)]))
+        .get();
+  }
+
+  /// Crea o actualiza una obligación (upsert por id).
+  Future<void> saveObligacion({
+    required String id,
+    required String vehiculoId,
+    required String tipo,
+    required DateTime venceEn,
+    String? notas,
+  }) async {
+    await _db.obligaciones.insertOnConflictUpdate(
+      ObligacionesCompanion(
+        id: Value(id),
+        vehiculoId: Value(vehiculoId),
+        tipo: Value(tipo),
+        venceEn: Value(venceEn),
+        notas: Value(notas),
+      ),
+    );
+  }
+
+  Future<void> deleteObligacion(String id) async {
+    await _db.obligaciones.deleteWhere((t) => t.id.equals(id));
+  }
+
   // ─────────────────────── Lecturas de Kilometraje ───────────────────────
 
   /// Registra una lectura periódica de kilometraje para proyectar km/día.
@@ -520,6 +565,7 @@ class VehiculoRepository {
       notasUso: r.notasUso,
       planMantenimientoId: r.planMantenimientoId,
       fotoPath: r.fotoPath,
+      archivado: r.archivado,
     );
   }
 
@@ -544,6 +590,7 @@ class VehiculoRepository {
       notasUso: Value(v.notasUso),
       planMantenimientoId: Value(v.planMantenimientoId),
       fotoPath: Value(v.fotoPath),
+      archivado: Value(v.archivado),
       updatedAt: Value(DateTime.now()),
     );
   }
@@ -552,6 +599,7 @@ class VehiculoRepository {
     final decoded = jsonDecode(r.itemsJson);
     List<ItemMantenimiento> items = [];
     List<AlertaIngenieria> alertas = [];
+    bool requiereReview = false;
 
     if (decoded is List) {
       items = decoded
@@ -570,6 +618,7 @@ class VehiculoRepository {
             .map((e) => AlertaIngenieria.fromJson(e as Map<String, dynamic>))
             .toList();
       }
+      requiereReview = decoded['requiereReview'] == true;
     }
 
     return PlanMantenimiento(
@@ -579,6 +628,7 @@ class VehiculoRepository {
       fechaGeneracion: r.fechaGeneracion,
       items: items,
       alertasIngenieria: alertas,
+      requiereReview: requiereReview,
     );
   }
 
@@ -592,6 +642,7 @@ class VehiculoRepository {
         'items': p.items.map((i) => i.toJson()).toList(),
         'alertasIngenieria':
             p.alertasIngenieria.map((a) => a.toJson()).toList(),
+        'requiereReview': p.requiereReview,
       })),
     );
   }

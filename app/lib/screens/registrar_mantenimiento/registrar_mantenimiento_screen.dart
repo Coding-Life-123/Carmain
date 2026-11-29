@@ -1,5 +1,10 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 import '../../data/vehiculo_repository.dart';
 import '../../models/plan_mantenimiento.dart';
@@ -9,9 +14,9 @@ import '../../providers/providers.dart';
 import '../../utils/formato.dart';
 import '../../widgets/estado_plan.dart';
 
-/// Pantalla para registrar un mantenimiento realizado sobre un vehÃ­culo.
+/// Pantalla para registrar un mantenimiento realizado sobre un vehículo.
 ///
-/// Recibe el [vehiculoId] y permite marcar quÃ© Ã­tems del plan se realizaron,
+/// Recibe el [vehiculoId] y permite marcar qué ítems del plan se realizaron,
 /// junto con fecha, kilometraje, costo, taller y notas opcionales.
 class RegistrarMantenimientoScreen extends ConsumerStatefulWidget {
   final String vehiculoId;
@@ -40,6 +45,9 @@ class _RegistrarMantenimientoScreenState
   late final Set<String> _selectedItemIds = {
     ...?widget.initialSelectedItemIds,
   };
+
+  /// Rutas de fotos de evidencia (factura/orden) adjuntas al registro (M-3).
+  final List<String> _evidencias = [];
   bool _saving = false;
   bool _kmInitialized = false;
 
@@ -52,7 +60,7 @@ class _RegistrarMantenimientoScreenState
     super.dispose();
   }
 
-  // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ Acciones â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ─────────────────────────── Acciones ───────────────────────────
 
   Future<void> _selectFecha() async {
     final picked = await showDatePicker(
@@ -66,12 +74,105 @@ class _RegistrarMantenimientoScreenState
     }
   }
 
+  /// Adjunta fotos de factura/orden como evidencia del registro (M-3).
+  /// Con evidencia, el registro sube a "Nivel 2 · Documentado" en el
+  /// Pasaporte Digital (nivelVerificacion deriva de evidencia.isNotEmpty).
+  Future<void> _agregarEvidencia() async {
+    try {
+      final picker = ImagePicker();
+      final picked = await picker.pickMultiImage(
+        maxWidth: 1280,
+        maxHeight: 960,
+        imageQuality: 85,
+      );
+      if (picked.isEmpty) return;
+
+      final appDir = await getApplicationDocumentsDirectory();
+      final dir = Directory(p.join(appDir.path, 'evidencias'));
+      if (!await dir.exists()) {
+        await dir.create(recursive: true);
+      }
+
+      for (final foto in picked) {
+        final ext =
+            p.extension(foto.path).isEmpty ? '.jpg' : p.extension(foto.path);
+        final fileName =
+            'ev_${DateTime.now().millisecondsSinceEpoch}_${_evidencias.length}$ext';
+        final saved = await File(foto.path).copy(p.join(dir.path, fileName));
+        _evidencias.add(saved.path);
+      }
+      if (mounted) setState(() {});
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('No se pudo adjuntar la foto: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _quitarEvidencia(int index) async {
+    final ruta = _evidencias[index];
+    try {
+      final f = File(ruta);
+      if (await f.exists()) await f.delete();
+    } catch (_) {}
+    setState(() => _evidencias.removeAt(index));
+  }
+
+  /// Sanity check del odómetro (M-16): si el km ingresado implica un ritmo
+  /// imposible (> 800 km/día) desde la última lectura, pedir confirmación —
+  /// es casi siempre un dedo equivocado (400200 en vez de 40200).
+  Future<bool> _confirmarKmImplausible(int kilometraje) async {
+    try {
+      final lecturas = await ref
+          .read(repositoryProvider)
+          .getLecturasKilometraje(widget.vehiculoId);
+      if (lecturas.isEmpty) return true;
+      final ultima = lecturas.last;
+      final dias = _fecha.difference(ultima.fecha).inDays;
+      if (dias <= 0) return true;
+      final deltaKm = kilometraje - ultima.kilometraje;
+      if (deltaKm <= 0) return true; // registro histórico — plausible
+      final ritmo = deltaKm / dias;
+      if (ritmo <= 800) return true;
+
+      if (!mounted) return false;
+      final confirmo = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('¿Kilometraje correcto?'),
+          content: Text(
+            'Ingresaste ${formatearKm(kilometraje)} km, pero eso implica un '
+            'ritmo de ${ritmo.toStringAsFixed(0)} km/día desde tu última '
+            'lectura (${formatearKm(ultima.kilometraje)} km). El tope de '
+            'sanidad es 800 km/día.\n\n¿Es correcto?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Corregir'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Es correcto'),
+            ),
+          ],
+        ),
+      );
+      return confirmo == true;
+    } catch (_) {
+      // Sin lecturas disponibles no hay forma de evaluar: dejar pasar.
+      return true;
+    }
+  }
+
   Future<void> _guardar() async {
     if (!_formKey.currentState!.validate()) return;
     if (_selectedItemIds.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Selecciona al menos un Ã­tem realizado.'),
+          content: Text('Selecciona al menos un ítem realizado.'),
         ),
       );
       return;
@@ -80,10 +181,15 @@ class _RegistrarMantenimientoScreenState
     final plan = ref.read(planProvider(widget.vehiculoId)).value;
     if (plan == null) return;
 
-    setState(() => _saving = true);
-
     final kilometraje =
         int.tryParse(_kilometrajeController.text.trim()) ?? 0;
+
+    // M-16: confirmar antes de guardar si el km implica ritmo imposible.
+    if (!await _confirmarKmImplausible(kilometraje)) return;
+    if (!mounted) return;
+
+    setState(() => _saving = true);
+
     final costo = parsearCop(_costoController.text);
     final taller = _tallerController.text.trim();
     final notas = _notasController.text.trim();
@@ -107,13 +213,15 @@ class _RegistrarMantenimientoScreenState
       costo: costo,
       taller: taller.isEmpty ? null : taller,
       notas: notas.isEmpty ? null : notas,
+      // M-3: evidencia adjunta → el registro sube a Nivel 2 del Pasaporte.
+      evidencia: List.unmodifiable(_evidencias),
       updatedAt: DateTime.now(),
     );
 
     try {
       await ref.read(repositoryProvider).saveRegistro(registro);
     } catch (e) {
-      // Sin esto el botÃ³n quedaba bloqueado en "guardando" para siempre.
+      // Sin esto el botón quedaba bloqueado en "guardando" para siempre.
       if (!mounted) return;
       setState(() => _saving = false);
       ScaffoldMessenger.of(context).showSnackBar(
@@ -133,15 +241,21 @@ class _RegistrarMantenimientoScreenState
 
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Mantenimiento registrado')),
+      SnackBar(
+        content: Text(
+          _evidencias.isNotEmpty
+              ? 'Mantenimiento registrado · Nivel 2 (documentado)'
+              : 'Mantenimiento registrado',
+        ),
+      ),
     );
     Navigator.of(context).pop();
   }
 
-  // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ Build â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  // ─────────────────────────── Build ───────────────────────────
 
-  /// Ãtems vencidos primero, luego prÃ³ximos y al final los al dÃ­a, para que
-  /// lo mÃ¡s probable de registrar quede arriba.
+  /// Ítems vencidos primero, luego próximos y al final los al día, para que
+  /// lo más probable de registrar quede arriba.
   List<ItemMantenimiento> _ordenarPorUrgencia(
     List<ItemMantenimiento> items,
     Vehiculo? vehiculo,
@@ -159,7 +273,7 @@ class _RegistrarMantenimientoScreenState
     final planAsync = ref.watch(planProvider(widget.vehiculoId));
     final vehiculoAsync = ref.watch(vehiculoProvider(widget.vehiculoId));
 
-    // Inicializar el kilometraje por defecto con el km actual del vehÃ­culo.
+    // Inicializar el kilometraje por defecto con el km actual del vehículo.
     final vehiculo = vehiculoAsync.value;
     if (vehiculo != null && !_kmInitialized) {
       _kilometrajeController.text = vehiculo.kilometrajeActual.toString();
@@ -178,7 +292,7 @@ class _RegistrarMantenimientoScreenState
                 padding: EdgeInsets.all(24),
                 child: Text(
                   'No hay plan de mantenimiento. '
-                  'Crea el vehÃ­culo primero para generar el plan.',
+                  'Crea el vehículo primero para generar el plan.',
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 16),
                 ),
@@ -190,7 +304,7 @@ class _RegistrarMantenimientoScreenState
               child: Padding(
                 padding: EdgeInsets.all(24),
                 child: Text(
-                  'El plan no tiene Ã­tems de mantenimiento.',
+                  'El plan no tiene ítems de mantenimiento.',
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 16),
                 ),
@@ -215,7 +329,7 @@ class _RegistrarMantenimientoScreenState
       child: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          // â”€â”€ Fecha â”€â”€
+          // ── Fecha ──
           InkWell(
             onTap: _selectFecha,
             child: InputDecorator(
@@ -263,9 +377,9 @@ class _RegistrarMantenimientoScreenState
           ),
           const SizedBox(height: 24),
 
-          // â”€â”€ Ãtems del plan (mÃ¡s urgentes primero) â”€â”€
+          // ── Ítems del plan (más urgentes primero) ──
           Text(
-            'Ãtems realizados',
+            'Ítems realizados',
             style: Theme.of(context).textTheme.titleMedium,
           ),
           const SizedBox(height: 4),
@@ -328,7 +442,7 @@ class _RegistrarMantenimientoScreenState
           ),
           const SizedBox(height: 16),
 
-          // â”€â”€ Taller (opcional) â”€â”€
+          // ── Taller (opcional) ──
           TextFormField(
             controller: _tallerController,
             decoration: const InputDecoration(
@@ -338,7 +452,7 @@ class _RegistrarMantenimientoScreenState
           ),
           const SizedBox(height: 16),
 
-          // â”€â”€ Notas (opcional) â”€â”€
+          // ── Notas (opcional) ──
           TextFormField(
             controller: _notasController,
             maxLines: 3,
@@ -347,9 +461,75 @@ class _RegistrarMantenimientoScreenState
               border: OutlineInputBorder(),
             ),
           ),
+          const SizedBox(height: 20),
+
+          // ── Evidencia (M-3): fotos de factura/orden ──
+          Text(
+            'Evidencia (opcional)',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Fotos de la factura o orden: suben el registro a '
+            '"Nivel 2 · Documentado" en el Pasaporte Digital.',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+          ),
+          const SizedBox(height: 8),
+          if (_evidencias.isNotEmpty) ...[
+            SizedBox(
+              height: 96,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: _evidencias.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                itemBuilder: (context, index) {
+                  return Stack(
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(10),
+                        child: Image.file(
+                          File(_evidencias[index]),
+                          width: 96,
+                          height: 96,
+                          fit: BoxFit.cover,
+                        ),
+                      ),
+                      Positioned(
+                        right: 0,
+                        top: 0,
+                        child: GestureDetector(
+                          onTap: () => _quitarEvidencia(index),
+                          child: Container(
+                            padding: const EdgeInsets.all(3),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.6),
+                              shape: BoxShape.circle,
+                            ),
+                            child: const Icon(
+                              Icons.close,
+                              size: 14,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
+          OutlinedButton.icon(
+            onPressed: _agregarEvidencia,
+            icon: const Icon(Icons.photo_camera_outlined),
+            label: const Text('Adjuntar fotos'),
+          ),
           const SizedBox(height: 24),
 
-          // â”€â”€ BotÃ³n Guardar â”€â”€
+          // ── Botón Guardar ──
           FilledButton(
             onPressed: _saving ? null : _guardar,
             child: _saving

@@ -78,6 +78,14 @@ func nuevoRouterConCuentas(apiKey string, rl *seguridad.RateLimiter, store *cuen
 		}
 	}
 
+	// Backup en la nube por cuenta (M-2 Plus): un archivo JSON por cuenta
+	// bajo CARMAIN_BACKUP_DIR (los tests lo aíslan con t.Setenv).
+	backupDir := strings.TrimSpace(os.Getenv("CARMAIN_BACKUP_DIR"))
+	if backupDir == "" {
+		backupDir = "data/backups"
+	}
+	ch.Backups = cuentas.NewBackupStore(backupDir)
+
 	rlSesion := seguridad.NewRateLimiter(30, time.Minute)
 	rlRegistro := seguridad.NewRateLimiter(10, time.Hour)
 	rlGlobal := seguridad.NewRateLimiter(300, time.Minute)
@@ -129,6 +137,12 @@ func nuevoRouterConCuentas(apiKey string, rl *seguridad.RateLimiter, store *cuen
 			ch.RegistrarInteresHandler,
 		)
 
+		// Backup en la nube (M-2 Plus) — el handler aplica su propio tope
+		// de 2 MB y verifica el entitlement BackupNube de la cuenta.
+		api.POST("/cuenta/backup", ch.MiddlewareRequerido(), ch.GuardarBackupHandler)
+		api.GET("/cuenta/backup", ch.MiddlewareRequerido(), ch.ObtenerBackupHandler)
+		api.DELETE("/cuenta/backup", ch.MiddlewareRequerido(), ch.EliminarBackupHandler)
+
 		// Endpoints de IA (protegidos por cuenta autenticada + rate limit)
 		api.GET("/plan", ch.MiddlewareRequerido(), rl.Middleware(), h.PlanHandler)
 		api.GET("/motorizacion", ch.MiddlewareRequerido(), rl.Middleware(), h.MotorizacionHandler)
@@ -144,6 +158,7 @@ func nuevoRouterConCuentas(apiKey string, rl *seguridad.RateLimiter, store *cuen
 		api.DELETE("/sesion/:codigo", ch.MiddlewareRequerido(), h.RevocarSesionHandler)
 		api.GET("/sesion/:codigo/propuestas", ch.MiddlewareRequerido(), h.ObtenerPropuestasPendientesHandler)
 		api.POST("/sesion/:codigo/confirmar", ch.MiddlewareRequerido(), h.ConfirmarPropuestasHandler)
+		api.POST("/sesion/:codigo/respuesta", ch.MiddlewareRequerido(), h.ResponderPropuestaHandler)
 	}
 
 	// S-24 / P0-7: El relay WebSocket permanece desactivado por defecto mientras la app

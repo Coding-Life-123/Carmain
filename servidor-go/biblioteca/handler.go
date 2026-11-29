@@ -383,7 +383,65 @@ func (h *Handler) ObtenerSesionPublicaHandler(c *gin.Context) {
 		"expiraEn":     sesion.ExpiraEn,
 		"consultadaEn": sesion.ConsultadaEn,
 		"snapshot":     sesion.Snapshot,
+		// M-8: cierre del loop — el mecánico ve si su propuesta fue
+		// aceptada o rechazada al reabrir el enlace.
+		"respuesta": sesion.Respuesta,
 	})
+}
+
+// ResponderPropuestaHandler maneja POST /api/sesion/:codigo/respuesta (M-8).
+// El dueño informa al taller que su propuesta fue aceptada o rechazada —
+// sin esto el mecánico nunca sabe si volver a usar el canal.
+func (h *Handler) ResponderPropuestaHandler(c *gin.Context) {
+	cuentaAuth, hayCuenta := cuentas.DesdeContext(c)
+	if !hayCuenta {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "sesión de cuenta requerida", "code": "AUTH_REQUIRED"})
+		return
+	}
+
+	codigo := c.Param("codigo")
+	if codigo == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "código de sesión requerido"})
+		return
+	}
+
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4<<10)
+	var req struct {
+		PropuestaID string `json:"propuestaId" binding:"required"`
+		Estado      string `json:"estado" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "propuestaId y estado requeridos"})
+		return
+	}
+	req.PropuestaID = strings.TrimSpace(req.PropuestaID)
+	if len(req.PropuestaID) > 64 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "propuestaId inválido"})
+		return
+	}
+	if req.Estado != "aceptada" && req.Estado != "rechazada" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "estado debe ser 'aceptada' o 'rechazada'"})
+		return
+	}
+
+	encontrada, autorizada := shared.Sesiones.GuardarRespuesta(codigo, cuentaAuth.ID,
+		shared.RespuestaPropuesta{
+			PropuestaID: req.PropuestaID,
+			Estado:      req.Estado,
+			Respondida:  time.Now().UTC(),
+		})
+	if !encontrada {
+		c.JSON(http.StatusNotFound, gin.H{"error": "sesión no encontrada"})
+		return
+	}
+	if !autorizada {
+		c.JSON(http.StatusForbidden, gin.H{"error": "no autorizado para responder en esta sesión"})
+		return
+	}
+
+	log.Printf("[handler] respuesta '%s' registrada para sesión %s",
+		req.Estado, enmascararClave(codigo))
+	c.JSON(http.StatusCreated, gin.H{"ok": true})
 }
 
 func (h *Handler) EnviarPropuestaMecanicoHandler(c *gin.Context) {

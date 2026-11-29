@@ -254,20 +254,29 @@ type PropuestaAdjunto struct {
 	Bytes  int64  `json:"bytes"`
 }
 
+// RespuestaPropuesta es el cierre del loop dueño → mecánico (M-8): el
+// taller se entera de que su propuesta fue aceptada o rechazada.
+type RespuestaPropuesta struct {
+	PropuestaID string    `json:"propuestaId"`
+	Estado      string    `json:"estado"` // 'aceptada' | 'rechazada'
+	Respondida  time.Time `json:"respondidaEn"`
+}
+
 // SesionRelay representa una sesión de compartido entre dueño y mecánico.
 type SesionRelay struct {
-	Codigo         string     `json:"codigo"`     // código corto / invite (ej: A7F9K2)
-	TokenLargo     string     `json:"tokenLargo"` // token de alta entropía (128 bits)
-	VehiculoID     string     `json:"vehiculoId"`
-	CuentaID       string     `json:"cuentaId,omitempty"`
-	DuenoDeviceID  string     `json:"duenoDeviceId"`
-	MecanicoDevice string     `json:"mecanicoDevice,omitempty"`
-	Activa         bool       `json:"activa"`
-	CreadaEn       time.Time  `json:"creadaEn"`
-	ExpiraEn       time.Time  `json:"expiraEn"`
-	ConsultadaEn   *time.Time `json:"consultadaEn,omitempty"`
-	Snapshot       any        `json:"snapshot,omitempty"`
-	Propuestas     []any      `json:"propuestas,omitempty"`
+	Codigo         string              `json:"codigo"`     // código corto / invite (ej: A7F9K2)
+	TokenLargo     string              `json:"tokenLargo"` // token de alta entropía (128 bits)
+	VehiculoID     string              `json:"vehiculoId"`
+	CuentaID       string              `json:"cuentaId,omitempty"`
+	DuenoDeviceID  string              `json:"duenoDeviceId"`
+	MecanicoDevice string              `json:"mecanicoDevice,omitempty"`
+	Activa         bool                `json:"activa"`
+	CreadaEn       time.Time           `json:"creadaEn"`
+	ExpiraEn       time.Time           `json:"expiraEn"`
+	ConsultadaEn   *time.Time          `json:"consultadaEn,omitempty"`
+	Snapshot       any                 `json:"snapshot,omitempty"`
+	Propuestas     []any               `json:"propuestas,omitempty"`
+	Respuesta      *RespuestaPropuesta `json:"respuesta,omitempty"`
 }
 
 // MensajeRelay es un mensaje que rutea el relay entre dispositivos.

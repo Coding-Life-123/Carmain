@@ -1,36 +1,24 @@
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/vehiculo.dart';
 import '../providers/providers.dart';
+import 'ios_components.dart';
 
-/// Confirmación + eliminación de un vehículo con estilo CupertinoAlertDialog.
+/// Confirmación + eliminación de un vehículo adaptable al sistema operativo.
 /// Retorna `true` si se eliminó.
 Future<bool> confirmarYEliminarVehiculo(
     BuildContext context, WidgetRef ref, Vehiculo vehiculo) async {
-  final confirmado = await showCupertinoDialog<bool>(
+  final confirmado = await mostrarConfirmacionAdaptativa(
     context: context,
-    builder: (ctx) => CupertinoAlertDialog(
-      title: const Text('¿Eliminar vehículo?'),
-      content: Text(
+    titulo: '¿Eliminar vehículo?',
+    mensaje:
         '${vehiculo.nombreCompleto} se eliminará junto con su plan y su '
         'historial de mantenimiento.\n\nEsta acción no se puede deshacer.',
-      ),
-      actions: [
-        CupertinoDialogAction(
-          onPressed: () => Navigator.pop(ctx, false),
-          child: const Text('Cancelar'),
-        ),
-        CupertinoDialogAction(
-          isDestructiveAction: true,
-          onPressed: () => Navigator.pop(ctx, true),
-          child: const Text('Eliminar'),
-        ),
-      ],
-    ),
+    textoConfirmar: 'Eliminar',
+    esDestructivo: true,
   );
-  if (confirmado != true) return false;
+  if (!confirmado) return false;
 
   try {
     ref.invalidate(eliminarVehiculoProvider(vehiculo.id));

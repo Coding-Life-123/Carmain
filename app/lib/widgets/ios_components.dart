@@ -1,5 +1,6 @@
 import 'dart:ui';
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -214,4 +215,257 @@ class _IosTactileTapState extends State<IosTactileTap> {
       ),
     );
   }
+}
+
+/// Control segmentado tipo píldora adaptable a Android y iOS sin forzar la
+/// sombra/caja rígida nativa de Cupertino.
+class CarMainSegmentedControl<T> extends StatelessWidget {
+  const CarMainSegmentedControl({
+    super.key,
+    required this.groupValue,
+    required this.children,
+    required this.onValueChanged,
+    this.padding = const EdgeInsets.all(3),
+  });
+
+  final T groupValue;
+  final Map<T, Widget> children;
+  final ValueChanged<T> onValueChanged;
+  final EdgeInsetsGeometry padding;
+
+  @override
+  Widget build(BuildContext context) {
+    final cm = context.cmColors;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Container(
+      padding: padding,
+      decoration: BoxDecoration(
+        color: cm.secondarySurface.withValues(alpha: isDark ? 0.72 : 0.92),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: [
+          for (final entry in children.entries)
+            Expanded(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  if (entry.key == groupValue) return;
+                  HapticFeedback.selectionClick();
+                  onValueChanged(entry.key);
+                },
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  curve: Curves.easeOutCubic,
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: entry.key == groupValue ? cm.card : Colors.transparent,
+                    borderRadius: BorderRadius.circular(9.5),
+                    border: entry.key == groupValue
+                        ? Border.all(color: cm.hairline, width: 0.6)
+                        : null,
+                  ),
+                  child: DefaultTextStyle.merge(
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: entry.key == groupValue
+                          ? cm.textPrimary
+                          : cm.textSecondary,
+                      fontWeight: entry.key == groupValue
+                          ? FontWeight.w600
+                          : FontWeight.w500,
+                    ),
+                    child: Center(child: entry.value),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Diálogo de confirmación adaptable: usa estilo Material limpio en Android y
+/// Cupertino en iOS, evitando botones apilados tipo iPhone fuera de lugar.
+Future<bool> mostrarConfirmacionAdaptativa({
+  required BuildContext context,
+  required String titulo,
+  required String mensaje,
+  String textoCancelar = 'Cancelar',
+  String textoConfirmar = 'Confirmar',
+  bool esDestructivo = false,
+}) async {
+  final cm = context.cmColors;
+  final platform = Theme.of(context).platform;
+  final esApple =
+      platform == TargetPlatform.iOS || platform == TargetPlatform.macOS;
+
+  final confirmado = await showAdaptiveDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog.adaptive(
+      title: Text(titulo),
+      content: Text(mensaje),
+      actions: esApple
+          ? [
+              CupertinoDialogAction(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: Text(textoCancelar),
+              ),
+              CupertinoDialogAction(
+                isDestructiveAction: esDestructivo,
+                isDefaultAction: !esDestructivo,
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: Text(textoConfirmar),
+              ),
+            ]
+          : [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: Text(textoCancelar),
+              ),
+              FilledButton(
+                style: esDestructivo
+                    ? FilledButton.styleFrom(
+                        backgroundColor: cm.statusVencido,
+                        foregroundColor: Colors.white,
+                      )
+                    : null,
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: Text(textoConfirmar),
+              ),
+            ],
+    ),
+  );
+  return confirmado == true;
+}
+
+/// Elemento de menú para [mostrarMenuAccionesAdaptativo].
+class AccionMenuAdaptativa {
+  const AccionMenuAdaptativa({
+    required this.titulo,
+    required this.onTap,
+    this.icono,
+    this.esDestructiva = false,
+  });
+
+  final String titulo;
+  final VoidCallback onTap;
+  final IconData? icono;
+  final bool esDestructiva;
+}
+
+/// Hoja de acciones adaptativa: modal bottom sheet limpio en Android y
+/// CupertinoActionSheet nativo en iOS/macOS.
+Future<void> mostrarMenuAccionesAdaptativo({
+  required BuildContext context,
+  required String titulo,
+  String? subtitulo,
+  required List<AccionMenuAdaptativa> acciones,
+}) async {
+  final cm = context.cmColors;
+  final platform = Theme.of(context).platform;
+  final esApple =
+      platform == TargetPlatform.iOS || platform == TargetPlatform.macOS;
+
+  if (esApple) {
+    await showCupertinoModalPopup<void>(
+      context: context,
+      builder: (sheetCtx) => CupertinoActionSheet(
+        title: Text(titulo),
+        message: subtitulo != null ? Text(subtitulo) : null,
+        actions: [
+          for (final a in acciones)
+            CupertinoActionSheetAction(
+              isDestructiveAction: a.esDestructiva,
+              onPressed: () {
+                Navigator.pop(sheetCtx);
+                a.onTap();
+              },
+              child: Text(
+                a.titulo,
+                style: a.esDestructiva ? null : TextStyle(color: cm.accent),
+              ),
+            ),
+        ],
+        cancelButton: CupertinoActionSheetAction(
+          onPressed: () => Navigator.pop(sheetCtx),
+          child: const Text('Cancelar'),
+        ),
+      ),
+    );
+    return;
+  }
+
+  await showModalBottomSheet<void>(
+    context: context,
+    useSafeArea: true,
+    showDragHandle: true,
+    backgroundColor: cm.card,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+    ),
+    builder: (sheetCtx) {
+      final theme = Theme.of(sheetCtx);
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 18),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 2, 8, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    titulo,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  if (subtitulo != null && subtitulo.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitulo,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: cm.textSecondary,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const IosHairlineDivider(),
+            const SizedBox(height: 6),
+            for (final a in acciones)
+              ListTile(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                leading: a.icono != null
+                    ? Icon(
+                        a.icono,
+                        size: 20,
+                        color: a.esDestructiva ? cm.statusVencido : cm.accent,
+                      )
+                    : null,
+                title: Text(
+                  a.titulo,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w600,
+                    color: a.esDestructiva ? cm.statusVencido : cm.textPrimary,
+                  ),
+                ),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  a.onTap();
+                },
+              ),
+          ],
+        ),
+      );
+    },
+  );
 }

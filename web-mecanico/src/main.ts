@@ -381,8 +381,28 @@ function renderFicha(): string {
 
   const tiempoRestante = formatearTiempoRestante(s.expiraEn);
 
+  // M-8: cierre del loop — el taller ve la decisión del dueño.
+  const bannerRespuesta = s.respuesta
+    ? `
+      <div class="card" style="border-left: 4px solid ${
+        s.respuesta.estado === 'aceptada' ? '#10B981' : '#EF4444'
+      }; padding: 14px 16px; margin-bottom: 14px;">
+        <div style="font-weight: 700; font-size: 14px;">
+          ${s.respuesta.estado === 'aceptada' ? '✅' : '🚫'} El dueño ${
+            s.respuesta.estado === 'aceptada'
+              ? 'aceptó tu propuesta'
+              : 'rechazó tu propuesta'
+          }
+        </div>
+        <div style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">
+          ${new Date(s.respuesta.respondidaEn).toLocaleDateString('es-CO')}
+        </div>
+      </div>`
+    : '';
+
   return `
     <div class="container">
+      ${bannerRespuesta}
       <!-- Top Bar -->
       <header class="top-bar">
         <div class="brand">

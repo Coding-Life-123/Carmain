@@ -47,6 +47,11 @@ class ResumenAnaliticaVehiculo {
   final bool esEstimadoSegunUso;
   final String? explicacionCostoAnual;
   final SegmentoVehiculo? segmentoVehiculo;
+
+  /// % sobre (+) o bajo (-) el promedio anual del segmento del vehículo (M-10).
+  /// Solo con datos reales del usuario (sin estimar): comparar un estimado
+  /// contra otro estimado no dice nada.
+  final double? pctVsSegmento;
   final int itemsVencidosOProximos;
   final double porcentajeHistorialVerificado;
   final int totalRegistros;
@@ -61,6 +66,7 @@ class ResumenAnaliticaVehiculo {
     this.esEstimadoSegunUso = false,
     this.explicacionCostoAnual,
     this.segmentoVehiculo,
+    this.pctVsSegmento,
     required this.itemsVencidosOProximos,
     required this.porcentajeHistorialVerificado,
     required this.totalRegistros,
@@ -318,12 +324,19 @@ class AnaliticaVehiculo {
   }
 
   /// Calcula el resumen financiero y de confianza del vehículo.
+  ///
+  /// [lecturas] (opcional) son las lecturas de odómetro del vehículo: el
+  /// span km para el costo/km se prefiere medir sobre ellas (más densas y
+  /// fieles que los registros, que solo ocurren por servicio — M-10).
+  /// Los importes solo suman registros en COP (M-15): mezclar monedas en
+  /// los totales daría números sin sentido.
   static ResumenAnaliticaVehiculo calcular({
     required Vehiculo vehiculo,
     required PlanMantenimiento? plan,
     required List<RegistroMantenimiento> registros,
     double? kmPorDia,
     DateTime? ahora,
+    List<({DateTime fecha, int kilometraje})>? lecturas,
   }) {
     final esSevero = vehiculo.tipoUso == TipoUso.severo;
     final estimacion = clasificarVehiculo(vehiculo);
@@ -372,7 +385,7 @@ class AnaliticaVehiculo {
       );
     }
 
-    // 1. Costos acumulados
+    // 1. Costos acumulados (solo COP — M-15)
     double totalGasto = 0.0;
     final Map<CategoriaMantenimiento, List<double>> costosPorCategoria = {};
     final Map<String, List<double>> costosPorItem = {};
@@ -393,7 +406,10 @@ class AnaliticaVehiculo {
         conEvidencia++;
       }
 
-      if (reg.costo != null && reg.costo! > 0) {
+      // M-15: registros en otra moneda cuentan para verificación pero NO
+      // para los totales — sumar COP con USD produce números sin sentido.
+      final esCop = reg.moneda.trim().toUpperCase() == 'COP';
+      if (esCop && reg.costo != null && reg.costo! > 0) {
         totalGasto += reg.costo!;
         final costoRepartido = reg.itemsRealizados.isNotEmpty
             ? reg.costo! / reg.itemsRealizados.length
@@ -412,9 +428,17 @@ class AnaliticaVehiculo {
       }
     }
 
-    // 2. Costo por km ($/km)
+    // 2. Costo por km ($/km) — span preferido: odómetro (M-10)
     double? costoPorKm;
-    final deltaKm = maxKm - minKm;
+    int deltaKm = maxKm - minKm;
+    if (lecturas != null && lecturas.length >= 2) {
+      final lecturasOrdenadas = [...lecturas]
+        ..sort((a, b) => a.fecha.compareTo(b.fecha));
+      final spanOdometro = lecturasOrdenadas.last.kilometraje -
+          lecturasOrdenadas.first.kilometraje;
+      // El odómetro ve todos los km del período, no solo los de servicios.
+      if (spanOdometro > deltaKm) deltaKm = spanOdometro;
+    }
     if (deltaKm >= 500 && totalGasto > 0) {
       costoPorKm = double.parse((totalGasto / deltaKm).toStringAsFixed(3));
     } else if (vehiculo.kilometrajeActual > 1000 && totalGasto > 0) {
@@ -490,6 +514,18 @@ class AnaliticaVehiculo {
     final verificadoTotal = sellados + conEvidencia;
     final pctVerificado = (verificadoTotal / registros.length) * 100.0;
 
+    // 6. Comparación vs segmento (M-10): solo con proyección basada en
+    // gastos reales — comparar dos estimados no informa nada.
+    double? pctVsSegmento;
+    if (costoPorKm != null &&
+        costoAnualEstimado > 0 &&
+        costoAnualBase > 0 &&
+        !esEstimadoSegunUso) {
+      pctVsSegmento = double.parse(
+          (((costoAnualEstimado - costoAnualBase) / costoAnualBase) * 100.0)
+              .toStringAsFixed(0));
+    }
+
     return ResumenAnaliticaVehiculo(
       costoTotal: double.parse(totalGasto.toStringAsFixed(2)),
       costoPorKm: costoPorKm,
@@ -498,6 +534,7 @@ class AnaliticaVehiculo {
       esEstimadoSegunUso: esEstimadoSegunUso,
       explicacionCostoAnual: explicacionCostoAnual,
       segmentoVehiculo: estimacion.segmento,
+      pctVsSegmento: pctVsSegmento,
       itemsVencidosOProximos: itemsCriticosCount,
       porcentajeHistorialVerificado: double.parse(pctVerificado.toStringAsFixed(1)),
       totalRegistros: registros.length,

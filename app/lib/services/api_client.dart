@@ -157,7 +157,15 @@ class ApiClient {
 
     final data = response.data['plan'] as Map<String, dynamic>?;
     if (data == null) return null;
-    return parsearPlanDelServidor(data, vehiculoId: vehiculo.id);
+    // El backend marca los planes de fallback con requiereReview: true —
+    // sin investigación IA, intervalos genéricos. Se propaga al modelo
+    // para que la UI pueda avisar al usuario (M-4).
+    final requiereReview = response.data['requiereReview'] == true;
+    return parsearPlanDelServidor(
+      data,
+      vehiculoId: vehiculo.id,
+      requiereReview: requiereReview,
+    );
   }
 
   /// Busca las motorizaciones de fábrica de un modelo/año.
@@ -370,6 +378,33 @@ class ApiClient {
     });
   }
 
+  // ─────────────────── Backup en la nube (M-2 fase Plus) ───────────────────
+
+  /// Guarda el backup del garaje en la cuenta (Plus). Lanza 403 con code
+  /// BACKUP_REQUIRES_PLUS si la cuenta no tiene el entitlement.
+  Future<void> guardarBackupNube(String backupJson) async {
+    await _dio.post(
+      '/api/cuenta/backup',
+      data: backupJson,
+      options: Options(
+        headers: {'Content-Type': 'application/json'},
+      ),
+    );
+  }
+
+  /// Obtiene el último backup guardado en la nube (null si no hay).
+  Future<String?> obtenerBackupNube() async {
+    final response = await _dio.get('/api/cuenta/backup');
+    final data = response.data;
+    if (data is String) return data;
+    return null;
+  }
+
+  /// Elimina el backup de la nube de la cuenta.
+  Future<void> eliminarBackupNube() async {
+    await _dio.delete('/api/cuenta/backup');
+  }
+
   /// Revoca una sesión de compartido activa.
   Future<void> revocarSesion(String codigo) async {
     await _dio.delete('/api/sesion/$codigo');
@@ -386,6 +421,20 @@ class ApiClient {
   /// Confirma las propuestas procesadas y vacía el buzón en el servidor.
   Future<void> confirmarPropuestas(String codigo) async {
     await _dio.post('/api/sesion/$codigo/confirmar');
+  }
+
+  /// M-8: informa al taller que su propuesta fue aceptada o rechazada —
+  /// sin esto el mecánico nunca sabe si volver a usar el canal. Best-effort:
+  /// el llamador decide si un fallo (offline) es tolerable.
+  Future<void> enviarRespuestaPropuesta({
+    required String codigo,
+    required String propuestaId,
+    required bool aceptada,
+  }) async {
+    await _dio.post('/api/sesion/$codigo/respuesta', data: {
+      'propuestaId': propuestaId,
+      'estado': aceptada ? 'aceptada' : 'rechazada',
+    });
   }
 
   /// Consulta el snapshot público de una sesión (usado por la web del mecánico).

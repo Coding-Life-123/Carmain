@@ -54,6 +54,11 @@ abstract class PlanMantenimiento with _$PlanMantenimiento {
     required DateTime fechaGeneracion,
     @Default([]) List<ItemMantenimiento> items,
     @Default([]) List<AlertaIngenieria> alertasIngenieria,
+
+    /// true cuando el plan es un fallback genérico (el backend no pudo
+    /// investigar con IA y respondió con el plan base). El usuario debe
+    /// saberlo: los intervalos no están adaptados a su vehículo (M-4).
+    @Default(false) bool requiereReview,
   }) = _PlanMantenimiento;
 
   factory PlanMantenimiento.fromJson(Map<String, dynamic> json) =>
@@ -199,11 +204,18 @@ extension ItemMantenimientoX on ItemMantenimiento {
 
   /// Determina el estado del ítem según la regla de lo que ocurra primero:
   /// kilómetros, meses de calendario, o desgaste predictivo (km/día).
+  ///
+  /// Umbrales "próximo" proporcionales al intervalo (M-16): en km es 12%
+  /// del intervalo efectivo (clamped 500–10.000); en días, 12% del
+  /// intervalo de calendario efectivo (clamped 7–45). Antes el umbral de
+  /// tiempo era fijo en 35 días — desproporcionado: 19% de un intervalo
+  /// de 6 meses pero solo 4% de uno de 24. [umbralProximoDias] permite
+  /// fijarlo explícitamente (tests).
   EstadoItem estado(
     int kilometrajeActual,
     TipoUso tipoUso, {
     int? umbralProximo,
-    int umbralProximoDias = 35,
+    int? umbralProximoDias,
     double? kmPorDia,
     DateTime? ahora,
   }) {
@@ -231,6 +243,13 @@ extension ItemMantenimientoX on ItemMantenimiento {
     }
     if (estadoKm == EstadoItem.vencido) return EstadoItem.vencido;
 
+    // Umbral de tiempo proporcional al intervalo de calendario efectivo.
+    final meses = intervaloEfectivoMeses(tipoUso);
+    final umbralD = umbralProximoDias ??
+        (meses == null
+            ? 35
+            : (meses * 30.4375 * 0.12).round().clamp(7, 45));
+
     final restDias = diasRestantesEfectivos(
       kilometrajeActual,
       tipoUso,
@@ -241,7 +260,7 @@ extension ItemMantenimientoX on ItemMantenimiento {
       final EstadoItem estadoTiempo;
       if (restDias <= 0) {
         estadoTiempo = EstadoItem.vencido;
-      } else if (restDias <= umbralProximoDias) {
+      } else if (restDias <= umbralD) {
         estadoTiempo = EstadoItem.proximo;
       } else {
         estadoTiempo = EstadoItem.ok;

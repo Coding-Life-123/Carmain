@@ -1,5 +1,7 @@
 import 'dart:math' as math;
 
+import 'package:dio/dio.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -57,6 +59,35 @@ class _GarajeSidebarState extends ConsumerState<GarajeSidebar> {
   void dispose() {
     _busquedaController.dispose();
     super.dispose();
+  }
+
+  /// Importa un backup de CarMain (.json) elegido por el usuario (M-2).
+  Future<void> _importarBackup() async {
+    HapticFeedback.lightImpact();
+    try {
+      final resultado = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['json'],
+      );
+      final ruta = resultado?.files.single.path;
+      if (ruta == null) return;
+
+      final importados =
+          await ref.read(backupServiceProvider).importarArchivo(ruta);
+
+      ref.invalidate(vehiculosProvider);
+      ref.invalidate(allPlanesMapProvider);
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('$importados vehículo(s) importado(s)')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('No se pudo importar: $e')),
+      );
+    }
   }
 
   @override
@@ -219,23 +250,15 @@ class _GarajeSidebarState extends ConsumerState<GarajeSidebar> {
                         ),
                       ),
 
-                      // Control segmentado estilo iOS
+                      // Control segmentado adaptativo
                       Padding(
                         padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                         child: SizedBox(
                           width: double.infinity,
-                          child: CupertinoSlidingSegmentedControl<
-                              FiltroEstadoDashboard>(
+                          child: CarMainSegmentedControl<FiltroEstadoDashboard>(
                             groupValue: _filtroEstado,
-                            backgroundColor: cm.secondarySurface.withValues(
-                              alpha: isDark ? 0.65 : 0.85,
-                            ),
-                            thumbColor: cm.card,
-                            onValueChanged: (val) {
-                              if (val == null) return;
-                              HapticFeedback.selectionClick();
-                              setState(() => _filtroEstado = val);
-                            },
+                            onValueChanged: (val) =>
+                                setState(() => _filtroEstado = val),
                             children: {
                               FiltroEstadoDashboard.todos: _SegmentLabel(
                                 text: 'Todos (${items.length})',
@@ -317,7 +340,7 @@ class _GarajeSidebarState extends ConsumerState<GarajeSidebar> {
                           } else {
                             Navigator.push(
                               context,
-                              CupertinoPageRoute(
+                              MaterialPageRoute(
                                 builder: (_) => const PlanesScreen(),
                               ),
                             );
@@ -384,6 +407,102 @@ class _GarajeSidebarState extends ConsumerState<GarajeSidebar> {
                         ),
                       ),
                       const SizedBox(height: 10),
+                      // ── Backup y datos (M-2): exportar/importar garaje ──
+                      Wrap(
+                        spacing: 4,
+                        runSpacing: 0,
+                        children: [
+                          TextButton.icon(
+                            onPressed: () async {
+                              HapticFeedback.lightImpact();
+                              try {
+                                await ref
+                                    .read(backupServiceProvider)
+                                    .exportarTodo();
+                              } catch (e) {
+                                if (!mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                      content: Text('No se pudo exportar: $e')),
+                                );
+                              }
+                            },
+                            icon: Icon(
+                              CupertinoIcons.arrow_up_doc,
+                              size: 15,
+                              color: cm.textSecondary,
+                            ),
+                            label: Text(
+                              'Exportar',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: cm.textSecondary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          TextButton.icon(
+                            onPressed: _importarBackup,
+                            icon: Icon(
+                              CupertinoIcons.arrow_down_doc,
+                              size: 15,
+                              color: cm.textSecondary,
+                            ),
+                            label: Text(
+                              'Importar',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: cm.textSecondary,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          // M-2 fase nube: backup en la cuenta (Plus).
+                          if (ref.watch(entitlementsActualesProvider).backupNube)
+                            TextButton.icon(
+                              onPressed: () async {
+                                HapticFeedback.lightImpact();
+                                try {
+                                  final bytes = await ref
+                                      .read(backupServiceProvider)
+                                      .respaldarEnNube(
+                                          ref.read(apiClientProvider));
+                                  if (!mounted) return;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                        content: Text(
+                                            'Backup en la nube guardado (${(bytes / 1024).toStringAsFixed(0)} KB)')),
+                                  );
+                                } on DioException catch (e) {
+                                  if (!mounted) return;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                        content: Text(
+                                            'No se pudo subir el backup: ${e.response?.statusCode == 403 ? 'requiere CarMain Plus' : e.message}')),
+                                  );
+                                } catch (e) {
+                                  if (!mounted) return;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                        content:
+                                            Text('No se pudo subir: $e')),
+                                  );
+                                }
+                              },
+                              icon: Icon(
+                                CupertinoIcons.cloud_upload,
+                                size: 15,
+                                color: cm.textSecondary,
+                              ),
+                              label: Text(
+                                'Nube',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: cm.textSecondary,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
                       SizedBox(
                         width: double.infinity,
                         child: FilledButton.icon(
@@ -416,54 +535,33 @@ class _GarajeSidebarState extends ConsumerState<GarajeSidebar> {
   }
 
   void _mostrarAccionesVehiculo(BuildContext context, Vehiculo vehiculo) {
-    final cm = context.cmColors;
     HapticFeedback.mediumImpact();
-    showCupertinoModalPopup<void>(
+    mostrarMenuAccionesAdaptativo(
       context: context,
-      builder: (sheetCtx) => CupertinoActionSheet(
-        title: Text(vehiculo.nombreCompleto),
-        message: Text(
-          [
-            if (vehiculo.placa != null && vehiculo.placa!.isNotEmpty)
-              vehiculo.placa!,
-            formatearKm(vehiculo.kilometrajeActual),
-          ].join(' · '),
+      titulo: vehiculo.nombreCompleto,
+      subtitulo: [
+        if (vehiculo.placa != null && vehiculo.placa!.isNotEmpty)
+          vehiculo.placa!,
+        formatearKm(vehiculo.kilometrajeActual),
+      ].join(' · '),
+      acciones: [
+        AccionMenuAdaptativa(
+          titulo: 'Actualizar kilometraje',
+          icono: CupertinoIcons.speedometer,
+          onTap: () => widget.onActualizarKm(vehiculo),
         ),
-        actions: [
-          CupertinoActionSheetAction(
-            onPressed: () {
-              Navigator.pop(sheetCtx);
-              widget.onActualizarKm(vehiculo);
-            },
-            child: Text(
-              'Actualizar kilometraje',
-              style: TextStyle(color: cm.accent),
-            ),
-          ),
-          CupertinoActionSheetAction(
-            onPressed: () {
-              Navigator.pop(sheetCtx);
-              widget.onEditarVehiculo(vehiculo);
-            },
-            child: Text(
-              'Editar vehículo',
-              style: TextStyle(color: cm.accent),
-            ),
-          ),
-          CupertinoActionSheetAction(
-            isDestructiveAction: true,
-            onPressed: () {
-              Navigator.pop(sheetCtx);
-              widget.onEliminarVehiculo(vehiculo);
-            },
-            child: const Text('Eliminar vehículo'),
-          ),
-        ],
-        cancelButton: CupertinoActionSheetAction(
-          onPressed: () => Navigator.pop(sheetCtx),
-          child: const Text('Cancelar'),
+        AccionMenuAdaptativa(
+          titulo: 'Editar vehículo',
+          icono: CupertinoIcons.pencil,
+          onTap: () => widget.onEditarVehiculo(vehiculo),
         ),
-      ),
+        AccionMenuAdaptativa(
+          titulo: 'Eliminar vehículo',
+          icono: CupertinoIcons.trash,
+          esDestructiva: true,
+          onTap: () => widget.onEliminarVehiculo(vehiculo),
+        ),
+      ],
     );
   }
 }
@@ -580,6 +678,27 @@ class _GarajeVehiculoCard extends StatelessWidget {
                                 ),
                               ),
                             ),
+                            // M-13: badge de archivado (vendido) — al fondo
+                            // del garaje, historial conservado.
+                            if (v.archivado) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: cm.textTertiary.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  'Archivado',
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: cm.textTertiary,
+                                  ),
+                                ),
+                              ),
+                            ],
                             if (seleccionado) ...[
                               const SizedBox(width: 6),
                               Icon(
@@ -809,40 +928,44 @@ class _NoMatchState extends StatelessWidget {
     final theme = Theme.of(context);
     return Center(
       child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              CupertinoIcons.search,
-              size: 40,
-              color: cm.textTertiary,
-            ),
-            const SizedBox(height: 12),
-            Text(
-              'No se encontraron vehículos',
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w600,
+        padding: const EdgeInsets.all(16),
+        child: SingleChildScrollView(
+          // El pie del sidebar (plan + backup + nuevo vehículo) creció: en
+          // pantallas cortas el estado vacío necesita poder comprimirse.
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                CupertinoIcons.search,
+                size: 36,
+                color: cm.textTertiary,
               ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 6),
-            Text(
-              query.isNotEmpty
-                  ? 'Ningún vehículo coincide con "$query".'
-                  : 'No hay vehículos con el filtro seleccionado.',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: cm.textSecondary,
+              const SizedBox(height: 10),
+              Text(
+                'No se encontraron vehículos',
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+                textAlign: TextAlign.center,
               ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 14),
-            TextButton.icon(
-              onPressed: onReset,
-              icon: const Icon(CupertinoIcons.refresh, size: 16),
-              label: const Text('Restablecer filtros'),
-            ),
-          ],
+              const SizedBox(height: 6),
+              Text(
+                query.isNotEmpty
+                    ? 'Ningún vehículo coincide con "$query".'
+                    : 'No hay vehículos con el filtro seleccionado.',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: cm.textSecondary,
+                ),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 10),
+              TextButton.icon(
+                onPressed: onReset,
+                icon: const Icon(CupertinoIcons.refresh, size: 16),
+                label: const Text('Restablecer filtros'),
+              ),
+            ],
+          ),
         ),
       ),
     );

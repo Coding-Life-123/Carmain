@@ -150,15 +150,9 @@ class _CuentaAuthSheetState extends ConsumerState<CuentaAuthSheet> {
                 ),
               ),
               const SizedBox(height: 16),
-              CupertinoSlidingSegmentedControl<_ModoAuth>(
+              CarMainSegmentedControl<_ModoAuth>(
                 groupValue: _modo,
-                backgroundColor: cm.secondarySurface.withValues(
-                  alpha: isDark ? 0.65 : 0.85,
-                ),
-                thumbColor: cm.card,
                 onValueChanged: (v) {
-                  if (v == null) return;
-                  HapticFeedback.selectionClick();
                   setState(() {
                     _modo = v;
                     _error = null;

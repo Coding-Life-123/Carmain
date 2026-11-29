@@ -167,7 +167,7 @@ class _GarageShellScreenState extends ConsumerState<GarageShellScreen>
                     _cerrarMenu();
                     Navigator.push(
                       context,
-                      CupertinoPageRoute(builder: (_) => const PlanesScreen()),
+                      MaterialPageRoute(builder: (_) => const PlanesScreen()),
                     );
                   },
                   onEditarVehiculo: (vehiculo) {
@@ -291,14 +291,14 @@ class _GarageShellScreenState extends ConsumerState<GarageShellScreen>
     }
     Navigator.push(
       context,
-      CupertinoPageRoute(builder: (_) => const CrearVehiculoScreen()),
+      MaterialPageRoute(builder: (_) => const CrearVehiculoScreen()),
     );
   }
 
   void _navegarEditar(BuildContext context, Vehiculo vehiculo) {
     Navigator.push(
       context,
-      CupertinoPageRoute(
+      MaterialPageRoute(
         builder: (_) => CrearVehiculoScreen(vehiculoExistente: vehiculo),
       ),
     );

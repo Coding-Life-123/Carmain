@@ -10,10 +10,10 @@ import '../utils/formato.dart';
 
 /// Pide el kilometraje actual de [vehiculo] y lo guarda.
 ///
-/// Es la acciÃ³n rÃ¡pida mÃ¡s frecuente: el kilometraje dispara todos los
-/// estados del plan (vencido / prÃ³ximo / al dÃ­a), asÃ­ que se puede invocar
+/// Es la acción rápida más frecuente: el kilometraje dispara todos los
+/// estados del plan (vencido / próximo / al día), así que se puede invocar
 /// tanto desde el dashboard como desde el detalle. Devuelve `true` si se
-/// guardÃ³ un valor nuevo.
+/// guardó un valor nuevo.
 Future<bool> actualizarKilometraje(
   BuildContext context,
   WidgetRef ref,
@@ -41,8 +41,8 @@ Future<bool> actualizarKilometraje(
   return true;
 }
 
-/// DiÃ¡logo con su propio State para que el controller viva lo mismo que la
-/// ruta (mismo patrÃ³n que `EditarServidorDialog`).
+/// Diálogo con su propio State para que el controller viva lo mismo que la
+/// ruta (mismo patrón que `EditarServidorDialog`).
 class _ActualizarKmDialog extends StatefulWidget {
   const _ActualizarKmDialog({required this.vehiculo});
 
@@ -77,7 +77,7 @@ class _ActualizarKmDialogState extends State<_ActualizarKmDialog> {
     final km = int.tryParse(_controller.text.trim());
     final actual = widget.vehiculo.kilometrajeActual;
     if (km == null) {
-      setState(() => _error = 'Ingresa un nÃºmero vÃ¡lido');
+      setState(() => _error = 'Ingresa un número válido');
     } else if (km < actual) {
       setState(() => _error = 'No puede ser menor a ${formatearKm(actual)}');
     } else {

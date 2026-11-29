@@ -71,9 +71,16 @@ export function calcularEstadoItem(
         (fechaVencimiento.getTime() - ahora.getTime()) / (1000 * 60 * 60 * 24)
       );
 
+      // Umbral de tiempo proporcional al intervalo (M-16, paridad con la
+      // app): 12% del intervalo en días, clamp [7, 45]. Antes era fijo 35.
+      const umbralDias = Math.min(
+        Math.max(Math.round(intMeses * 30.4375 * 0.12), 7),
+        45
+      );
+
       if (diffDias <= 0) {
         vencidoPorFecha = true;
-      } else if (diffDias <= 35) {
+      } else if (diffDias <= umbralDias) {
         proximoPorFecha = true;
       }
     }

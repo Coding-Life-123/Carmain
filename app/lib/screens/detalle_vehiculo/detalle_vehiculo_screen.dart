@@ -12,6 +12,7 @@ import '../../../models/propuesta_mecanico.dart';
 import '../../../models/vehiculo.dart';
 import '../../../providers/providers.dart';
 import '../../../providers/sesiones_providers.dart';
+import '../../../providers/suscripcion_providers.dart';
 import '../../../theme/ios_theme.dart';
 import '../../../utils/formato.dart';
 import '../../../widgets/actualizar_km_dialog.dart';
@@ -20,6 +21,7 @@ import '../../../widgets/eliminar_vehiculo_dialog.dart';
 import '../../../widgets/estado_plan.dart';
 import '../../../widgets/ios_components.dart';
 import '../crear_vehiculo/crear_vehiculo_screen.dart';
+import '../planes/planes_screen.dart';
 import '../registrar_mantenimiento/registrar_mantenimiento_screen.dart';
 import '../revisar_propuesta/revisar_propuesta_screen.dart';
 import 'widgets/detalle_historial_tab.dart';
@@ -57,8 +59,6 @@ class _DetalleVehiculoScreenState extends ConsumerState<DetalleVehiculoScreen> {
   @override
   Widget build(BuildContext context) {
     final cm = context.cmColors;
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
     final vehiculoAsync = ref.watch(vehiculoProvider(widget.vehiculoId));
     final planEvaluadoAsync =
         ref.watch(planEvaluadoProvider(widget.vehiculoId));
@@ -233,20 +233,12 @@ class _DetalleVehiculoScreenState extends ConsumerState<DetalleVehiculoScreen> {
                 ),
                 const SizedBox(height: 16),
 
-                // Control segmentado estilo iPhone
+                // Control segmentado adaptativo
                 SizedBox(
                   width: double.infinity,
-                  child: CupertinoSlidingSegmentedControl<DetalleVehiculoTab>(
+                  child: CarMainSegmentedControl<DetalleVehiculoTab>(
                     groupValue: _tab,
-                    backgroundColor: cm.secondarySurface.withValues(
-                      alpha: isDark ? 0.65 : 0.85,
-                    ),
-                    thumbColor: cm.card,
-                    onValueChanged: (val) {
-                      if (val == null) return;
-                      HapticFeedback.selectionClick();
-                      setState(() => _tab = val);
-                    },
+                    onValueChanged: (val) => setState(() => _tab = val),
                     children: {
                       DetalleVehiculoTab.resumen: const _TabLabel(text: 'Resumen'),
                       DetalleVehiculoTab.plan: _TabLabel(
@@ -314,7 +306,7 @@ class _DetalleVehiculoScreenState extends ConsumerState<DetalleVehiculoScreen> {
   void _abrirRegistrar(BuildContext context, {Set<String>? initialItemIds}) {
     Navigator.push(
       context,
-      CupertinoPageRoute(
+      MaterialPageRoute(
         builder: (_) => RegistrarMantenimientoScreen(
           vehiculoId: widget.vehiculoId,
           initialSelectedItemIds: initialItemIds,
@@ -324,120 +316,203 @@ class _DetalleVehiculoScreenState extends ConsumerState<DetalleVehiculoScreen> {
   }
 
   void _mostrarMenuOpciones(BuildContext context, Vehiculo vehiculo) {
-    final cm = context.cmColors;
     HapticFeedback.lightImpact();
-    showCupertinoModalPopup<void>(
+    mostrarMenuAccionesAdaptativo(
       context: context,
-      builder: (sheetCtx) => CupertinoActionSheet(
-        title: Text(vehiculo.nombreCompleto),
-        actions: [
-          CupertinoActionSheetAction(
-            onPressed: () {
-              Navigator.pop(sheetCtx);
-              actualizarKilometraje(context, ref, vehiculo);
-            },
-            child: Text(
-              'Actualizar kilometraje',
-              style: TextStyle(color: cm.accent),
-            ),
-          ),
-          CupertinoActionSheetAction(
-            onPressed: () {
-              Navigator.pop(sheetCtx);
-              Navigator.push(
-                context,
-                CupertinoPageRoute(
-                  builder: (_) =>
-                      CrearVehiculoScreen(vehiculoExistente: vehiculo),
+      titulo: vehiculo.nombreCompleto,
+      acciones: [
+        AccionMenuAdaptativa(
+          titulo: 'Actualizar kilometraje',
+          icono: CupertinoIcons.speedometer,
+          onTap: () => actualizarKilometraje(context, ref, vehiculo),
+        ),
+        AccionMenuAdaptativa(
+          titulo: 'Editar vehículo',
+          icono: CupertinoIcons.pencil,
+          onTap: () {
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) =>
+                    CrearVehiculoScreen(vehiculoExistente: vehiculo),
+              ),
+            );
+          },
+        ),
+        AccionMenuAdaptativa(
+          titulo: 'Compartir con taller',
+          icono: CupertinoIcons.share,
+          onTap: () => CompartirVehiculoSheet.mostrar(context, vehiculo),
+        ),
+        AccionMenuAdaptativa(
+          titulo: 'Exportar backup',
+          icono: CupertinoIcons.arrow_up_doc,
+          onTap: () async {
+            try {
+              // M-2: respaldo JSON del vehículo (config + plan + historial)
+              // compartible como archivo — migración de teléfono y archivo.
+              await ref
+                  .read(backupServiceProvider)
+                  .exportarVehiculo(vehiculo.id);
+            } catch (e) {
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('No se pudo exportar: $e')),
+                );
+              }
+            }
+          },
+        ),
+        AccionMenuAdaptativa(
+          // M-9: Pasaporte Digital en PDF — beneficio Plus (reportePdf).
+          titulo: 'Pasaporte Digital (PDF)',
+          icono: CupertinoIcons.doc_plaintext,
+          onTap: () => _exportarPasaporte(context, vehiculo),
+        ),
+        AccionMenuAdaptativa(
+          // M-13: archivar conserva TODO el historial (valor de reventa del
+          // pasaporte digital); eliminar es destructivo y va aparte.
+          titulo: vehiculo.archivado
+              ? 'Desarchivar vehículo'
+              : 'Archivar vehículo (vendido)',
+          icono: CupertinoIcons.archivebox,
+          onTap: () async {
+            await ref
+                .read(repositoryProvider)
+                .archivarVehiculo(vehiculo.id, !vehiculo.archivado);
+            ref.invalidate(vehiculosProvider);
+            ref.invalidate(vehiculoProvider(vehiculo.id));
+            ref.invalidate(allPlanesMapProvider);
+            if (context.mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    vehiculo.archivado
+                        ? 'Vehículo desarchivado'
+                        : 'Vehículo archivado — el historial se conserva',
+                  ),
                 ),
               );
-            },
-            child: Text(
-              'Editar vehículo',
-              style: TextStyle(color: cm.accent),
-            ),
-          ),
-          CupertinoActionSheetAction(
-            onPressed: () {
-              Navigator.pop(sheetCtx);
-              CompartirVehiculoSheet.mostrar(context, vehiculo);
-            },
-            child: Text(
-              'Compartir con taller',
-              style: TextStyle(color: cm.accent),
-            ),
-          ),
-          CupertinoActionSheetAction(
-            isDestructiveAction: true,
-            onPressed: () async {
-              Navigator.pop(sheetCtx);
-              final eliminado =
-                  await confirmarYEliminarVehiculo(context, ref, vehiculo);
-              if (eliminado &&
-                  context.mounted &&
-                  widget.onAbrirGaraje == null) {
-                Navigator.of(context).pop();
-              }
-            },
-            child: const Text('Eliminar vehículo'),
-          ),
-        ],
-        cancelButton: CupertinoActionSheetAction(
-          onPressed: () => Navigator.pop(sheetCtx),
-          child: const Text('Cancelar'),
+            }
+          },
         ),
-      ),
+        AccionMenuAdaptativa(
+          titulo: 'Eliminar vehículo',
+          icono: CupertinoIcons.trash,
+          esDestructiva: true,
+          onTap: () async {
+            final eliminado =
+                await confirmarYEliminarVehiculo(context, ref, vehiculo);
+            if (eliminado && context.mounted && widget.onAbrirGaraje == null) {
+              Navigator.of(context).pop();
+            }
+          },
+        ),
+      ],
     );
   }
 
+  /// M-9: exporta el Pasaporte Digital en PDF. Beneficio Plus: si la
+  /// cuenta no tiene `reportePdf`, ofrece el plan en vez de fallar.
+  Future<void> _exportarPasaporte(
+    BuildContext context,
+    Vehiculo vehiculo,
+  ) async {
+    final entitlements = ref.read(entitlementsActualesProvider);
+    if (!entitlements.reportePdf) {
+      if (!mounted) return;
+      final abrirPlan = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => CupertinoAlertDialog(
+          title: const Text('Pasaporte Digital en PDF'),
+          content: const Text(
+            'El Pasaporte exportable con tu historial verificado y QR '
+            'es parte de CarMain Plus.',
+          ),
+          actions: [
+            CupertinoDialogAction(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Ahora no'),
+            ),
+            CupertinoDialogAction(
+              isDefaultAction: true,
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Ver CarMain Plus'),
+            ),
+          ],
+        ),
+      );
+      if (abrirPlan == true && mounted) {
+        Navigator.push(
+          context,
+          CupertinoPageRoute(builder: (_) => const PlanesScreen()),
+        );
+      }
+      return;
+    }
+
+    try {
+      final analitica =
+          await ref.read(analiticaVehiculoProvider(vehiculo.id).future);
+      final registros =
+          await ref.read(registrosProvider(vehiculo.id).future);
+      final plan = await ref.read(planProvider(vehiculo.id).future);
+
+      // QR a la ficha pública si hay sesión de taller activa.
+      String? urlCompartido;
+      final sesiones =
+          await ref.read(sesionesActivasProvider(vehiculo.id).future);
+      if (sesiones.isNotEmpty) {
+        final token = sesiones.first.tokenLargo;
+        if (token != null && token.isNotEmpty) {
+          urlCompartido = '${ref.read(servidorUrlProvider)}/m?s=$token';
+        }
+      }
+
+      await ref.read(pasaportePdfServiceProvider).generarYCompartir(
+            vehiculo: vehiculo,
+            analitica: analitica,
+            registros: registros,
+            plan: plan,
+            urlCompartido: urlCompartido,
+          );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('No se pudo generar el PDF: $e')),
+        );
+      }
+    }
+  }
+
   void _mostrarOpcionesFoto(BuildContext context, Vehiculo vehiculo) {
-    final cm = context.cmColors;
     final tieneFoto =
         vehiculo.fotoPath != null && vehiculo.fotoPath!.isNotEmpty;
 
-    showCupertinoModalPopup<void>(
+    mostrarMenuAccionesAdaptativo(
       context: context,
-      builder: (sheetCtx) => CupertinoActionSheet(
-        title: const Text('Foto del vehículo'),
-        message: Text(
+      titulo: 'Foto del vehículo',
+      subtitulo:
           'Personaliza la imagen de tu ${vehiculo.marca} ${vehiculo.modelo}.',
+      acciones: [
+        AccionMenuAdaptativa(
+          titulo: 'Tomar foto con la cámara',
+          icono: CupertinoIcons.camera,
+          onTap: () => _cambiarFoto(context, vehiculo, ImageSource.camera),
         ),
-        actions: [
-          CupertinoActionSheetAction(
-            onPressed: () {
-              Navigator.pop(sheetCtx);
-              _cambiarFoto(context, vehiculo, ImageSource.camera);
-            },
-            child: Text(
-              'Tomar foto con la cámara',
-              style: TextStyle(color: cm.accent),
-            ),
-          ),
-          CupertinoActionSheetAction(
-            onPressed: () {
-              Navigator.pop(sheetCtx);
-              _cambiarFoto(context, vehiculo, ImageSource.gallery);
-            },
-            child: Text(
-              'Elegir foto de la galería',
-              style: TextStyle(color: cm.accent),
-            ),
-          ),
-          if (tieneFoto)
-            CupertinoActionSheetAction(
-              isDestructiveAction: true,
-              onPressed: () {
-                Navigator.pop(sheetCtx);
-                _eliminarFoto(context, vehiculo);
-              },
-              child: const Text('Eliminar foto'),
-            ),
-        ],
-        cancelButton: CupertinoActionSheetAction(
-          onPressed: () => Navigator.pop(sheetCtx),
-          child: const Text('Cancelar'),
+        AccionMenuAdaptativa(
+          titulo: 'Elegir foto de la galería',
+          icono: CupertinoIcons.photo,
+          onTap: () => _cambiarFoto(context, vehiculo, ImageSource.gallery),
         ),
-      ),
+        if (tieneFoto)
+          AccionMenuAdaptativa(
+            titulo: 'Eliminar foto',
+            icono: CupertinoIcons.trash,
+            esDestructiva: true,
+            onTap: () => _eliminarFoto(context, vehiculo),
+          ),
+      ],
     );
   }
 
@@ -642,7 +717,7 @@ class _BannerPropuesta extends StatelessWidget {
             onPressed: () {
               Navigator.push(
                 context,
-                CupertinoPageRoute(
+                MaterialPageRoute(
                   builder: (_) => RevisarPropuestaScreen(
                     vehiculo: vehiculo,
                     propuesta: propuesta,

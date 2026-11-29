@@ -106,7 +106,12 @@ enum FuentePlan {
 
   /// Servicio o plan incorporado directamente desde la propuesta de un taller.
   @JsonValue('taller')
-  taller('Taller');
+  taller('Taller'),
+
+  /// Intervalo ajustado manualmente por el dueño (M-6): el plan IA es una
+  /// hipótesis; el contexto local del usuario y su mecánico manda.
+  @JsonValue('usuario')
+  usuario('Ajustado por ti');
 
   const FuentePlan(this.label);
   final String label;
