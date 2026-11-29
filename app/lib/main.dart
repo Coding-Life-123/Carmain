@@ -5,10 +5,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'providers/providers.dart';
+import 'providers/suscripcion_providers.dart';
 import 'screens/crear_vehiculo/crear_vehiculo_screen.dart';
 import 'screens/detalle_vehiculo/detalle_vehiculo_screen.dart';
 import 'screens/garage/garage_shell_screen.dart';
 import 'screens/registrar_mantenimiento/registrar_mantenimiento_screen.dart';
+import 'services/secure_storage_service.dart';
 import 'theme/ios_theme.dart';
 
 Future<void> main() async {
@@ -26,8 +28,24 @@ Future<void> main() async {
         '— arrancando sin persistir ajustes');
   }
 
+  // Cargar y migrar token/cuenta desde almacenamiento cifrado (Keystore/Keychain).
+  const secureStorage = SecureStorageService();
+  final initialToken = await secureStorage.readAndMigrateFromPrefs(
+    AuthTokenNotifier.prefKey,
+    prefs,
+  );
+  final initialCuentaJson = await secureStorage.readAndMigrateFromPrefs(
+    CuentaActualNotifier.prefKey,
+    prefs,
+  );
+
   runApp(ProviderScope(
-    overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
+    overrides: [
+      sharedPreferencesProvider.overrideWithValue(prefs),
+      secureStorageServiceProvider.overrideWithValue(secureStorage),
+      initialAuthTokenProvider.overrideWithValue(initialToken),
+      initialCuentaCacheProvider.overrideWithValue(initialCuentaJson),
+    ],
     child: const CarMainApp(),
   ));
 }

@@ -1,15 +1,140 @@
 package biblioteca
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/carmain/servidor-go/shared"
 	"github.com/google/uuid"
 )
+
+// sanitizarCampoPrompt elimina saltos de línea, comillas y caracteres de control
+// y trunca el texto para evitar prompt injection desde query params.
+func sanitizarCampoPrompt(s string, maxLen int) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(s) {
+		if r == '"' || r == '`' || r == '\r' || r == '\n' || r == '\t' || unicode.IsControl(r) {
+			b.WriteByte(' ')
+			continue
+		}
+		b.WriteRune(r)
+	}
+	limpio := strings.Join(strings.Fields(b.String()), " ")
+	runes := []rune(limpio)
+	if len(runes) > maxLen {
+		return string(runes[:maxLen])
+	}
+	return limpio
+}
+
+var (
+	categoriasPlanValidas = map[string]bool{
+		"motor": true, "transmision": true, "frenos": true, "refrigeracion": true,
+		"diferencial": true, "suspension": true, "neumaticos": true,
+		"electrico": true, "escape": true, "inspeccion": true,
+	}
+	componentesPlanValidos = map[string]bool{
+		"motor": true, "transmision": true, "diferencial": true,
+		"transferCase": true, "frenos": true, "suspension": true, "otro": true,
+	}
+	confianzasPlanValidas = map[string]bool{"alta": true, "media": true, "baja": true}
+	vectoresPlanValidos   = map[string]bool{
+		"torqueDiferencial": true, "limiteTransmision": true, "disipacionTermica": true,
+		"frenadoMasa": true, "alimentacionCombustible": true, "soportesNvh": true,
+	}
+	severidadesPlanValidas = map[string]bool{"alta": true, "media": true, "recomendacion": true}
+)
+
+func truncarStr(s string, maxLen int) string {
+	s = strings.TrimSpace(s)
+	runes := []rune(s)
+	if len(runes) > maxLen {
+		return string(runes[:maxLen])
+	}
+	return s
+}
+
+func sanearPlanResp(resp *planIAResponse) bool {
+	itemsOk := make([]shared.ItemMantenimiento, 0, len(resp.Items))
+	for _, it := range resp.Items {
+		if len(itemsOk) >= 50 {
+			break
+		}
+		it.Descripcion = truncarStr(it.Descripcion, 240)
+		// Descartar intervalos fuera del rango mecánico plausible (1.000 km .. 250.000 km) (S-33).
+		if it.Descripcion == "" || it.IntervaloKm < 1000 || it.IntervaloKm > 250000 {
+			continue
+		}
+		if it.ID == "" {
+			it.ID = uuid.NewString()
+		}
+		if !categoriasPlanValidas[it.Categoria] {
+			it.Categoria = "inspeccion"
+		}
+		if !componentesPlanValidos[it.ComponenteAplica] {
+			it.ComponenteAplica = "otro"
+		}
+		it.Fuente = "ia"
+		if !confianzasPlanValidas[it.Confianza] {
+			it.Confianza = "media"
+		}
+		// Guardia física por categoría (S-33): evitar intervalos peligrosos (p.ej. aceite a 100k km).
+		descLower := strings.ToLower(it.Descripcion)
+		if it.Categoria == "motor" && strings.Contains(descLower, "aceite") && it.IntervaloKm > 30000 {
+			it.IntervaloKm = 10000
+			it.Confianza = "baja"
+		} else if (it.Categoria == "frenos" || it.Categoria == "transmision" || it.Categoria == "diferencial") && it.IntervaloKm > 120000 {
+			it.IntervaloKm = 60000
+			it.Confianza = "baja"
+		}
+		if it.IntervaloMeses != nil && (*it.IntervaloMeses <= 0 || *it.IntervaloMeses > 240) {
+			it.IntervaloMeses = nil
+		}
+		if it.IntervaloSeveroKm != nil && (*it.IntervaloSeveroKm <= 0 || *it.IntervaloSeveroKm > it.IntervaloKm) {
+			it.IntervaloSeveroKm = nil
+		}
+		itemsOk = append(itemsOk, it)
+	}
+	if len(itemsOk) == 0 {
+		return false
+	}
+
+	alertasOk := make([]shared.AlertaIngenieria, 0, len(resp.AlertasIngenieria))
+	for _, al := range resp.AlertasIngenieria {
+		if len(alertasOk) >= 20 {
+			break
+		}
+		al.Titulo = truncarStr(al.Titulo, 160)
+		al.Diagnostico = truncarStr(al.Diagnostico, 800)
+		if al.Titulo == "" || al.Diagnostico == "" {
+			continue
+		}
+		if al.ID == "" {
+			al.ID = uuid.NewString()
+		}
+		if !vectoresPlanValidos[al.Vector] {
+			al.Vector = "soportesNvh"
+		}
+		if !severidadesPlanValidas[al.Severidad] {
+			al.Severidad = "media"
+		}
+		al.ComponenteAfectado = truncarStr(al.ComponenteAfectado, 120)
+		if al.ComponenteAfectado == "" {
+			al.ComponenteAfectado = "Tren motriz"
+		}
+		al.RecomendacionUpgrade = truncarStr(al.RecomendacionUpgrade, 400)
+		alertasOk = append(alertasOk, al)
+	}
+
+	resp.Items = itemsOk
+	resp.AlertasIngenieria = alertasOk
+	return true
+}
 
 // planIAResponse es la estructura JSON que se le pide a Gemini que devuelva.
 type planIAResponse struct {
@@ -17,21 +142,17 @@ type planIAResponse struct {
 	AlertasIngenieria []shared.AlertaIngenieria  `json:"alertasIngenieria,omitempty"`
 }
 
-// InvestigarPlan genera un plan de mantenimiento preventivo para un vehículo
-// usando la API de Gemini con búsqueda web (grounding con Google Search).
-//
-// El segundo valor de retorno indica si el plan es un fallback genérico
-// (sin GEMINI_API_KEY o fallo de Gemini). El handler NO cachea los
-// fallbacks: un 429 o timeout transitorio no debe dejar envenenada la
-// cache con un plan genérico para esa configuración hasta reiniciar el
-// proceso — la próxima solicitud reintenta la investigación.
 func InvestigarPlan(config shared.ConfigVehiculo) (*shared.PlanMantenimiento, bool, error) {
+	return InvestigarPlanCtx(context.Background(), config)
+}
+
+func InvestigarPlanCtx(ctx context.Context, config shared.ConfigVehiculo) (*shared.PlanMantenimiento, bool, error) {
 	if geminiApiKey() == "" {
 		log.Println("[investigador] GEMINI_API_KEY no configurada, usando plan de fallback")
 		return planFallback(config), true, nil
 	}
 
-	plan, err := investigarConGemini(config)
+	plan, err := investigarConGeminiCtx(ctx, config)
 	if err != nil {
 		log.Printf("[investigador] error llamando a Gemini: %v — usando fallback", err)
 		return planFallback(config), true, nil
@@ -40,21 +161,20 @@ func InvestigarPlan(config shared.ConfigVehiculo) (*shared.PlanMantenimiento, bo
 	return plan, false, nil
 }
 
-// investigarConGemini llama a la API de Gemini y parsea la respuesta.
-func investigarConGemini(config shared.ConfigVehiculo) (*shared.PlanMantenimiento, error) {
-	texto, err := llamarGemini(construirPrompt(config))
+func investigarConGeminiCtx(ctx context.Context, config shared.ConfigVehiculo) (*shared.PlanMantenimiento, error) {
+	texto, err := llamarGeminiCtx(ctx, construirPrompt(config))
 	if err != nil {
 		return nil, err
 	}
 
-	// Parsear el JSON que devolvió Gemini (extraerJSON limpia markdown
-	// o texto adicional alrededor del objeto).
 	var planResp planIAResponse
 	if err := json.Unmarshal([]byte(extraerJSON(texto)), &planResp); err != nil {
 		return nil, fmt.Errorf("error parseando JSON del plan: %w", err)
 	}
+	if !sanearPlanResp(&planResp) {
+		return nil, fmt.Errorf("respuesta de Gemini sin ítems válidos tras validación")
+	}
 
-	// Construir el plan final
 	plan := &shared.PlanMantenimiento{
 		ID:                uuid.NewString(),
 		Config:            config,
@@ -116,9 +236,9 @@ En el JSON debes:
    - Si es turbo/sobrealimentado: inspección de mangueras de intercooler, abrazaderas y líneas de combustible.
 3. Generar el arreglo "alertasIngenieria" con los cuellos de botella detectados para esta combinación chasis-motor-caja.
 `,
-			config.MotorEsSwap, config.MotorCodigo, config.MotorOriginal,
-			config.TransEsSwap, config.TransCodigo, config.TransOriginal,
-			config.Combustible, valorFloatStr(config.Cilindrada), valorIntStr(config.Cilindros), config.Aspiracion,
+			config.MotorEsSwap, sanitizarCampoPrompt(config.MotorCodigo, 64), sanitizarCampoPrompt(config.MotorOriginal, 64),
+			config.TransEsSwap, sanitizarCampoPrompt(config.TransCodigo, 64), sanitizarCampoPrompt(config.TransOriginal, 64),
+			sanitizarCampoPrompt(config.Combustible, 24), valorFloatStr(config.Cilindrada), valorIntStr(config.Cilindros), sanitizarCampoPrompt(config.Aspiracion, 24),
 			valorIntStr(config.PotenciaHP), valorIntStr(config.TorqueNm),
 		)
 	}
@@ -182,8 +302,8 @@ Consideraciones:
 - Los intervalos deben ser realistas y basados en buenas prácticas de la industria.
 - Asigna "confianza": "alta" para ítems estándar, "media" para ítems que dependen del uso, "baja" si hay incertidumbre.
 - Usa "fuente": "ia" para todos los ítems.`,
-		config.Marca, config.Modelo, config.Anio, config.Trim, config.Drivetrain,
-		config.MotorCodigo, config.TransCodigo, extraSwap, config.Drivetrain,
+		sanitizarCampoPrompt(config.Marca, 64), sanitizarCampoPrompt(config.Modelo, 64), config.Anio, sanitizarCampoPrompt(config.Trim, 64), sanitizarCampoPrompt(config.Drivetrain, 16),
+		sanitizarCampoPrompt(config.MotorCodigo, 64), sanitizarCampoPrompt(config.TransCodigo, 64), extraSwap, sanitizarCampoPrompt(config.Drivetrain, 16),
 	)
 }
 

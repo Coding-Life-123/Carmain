@@ -1,10 +1,14 @@
 package main
 
 import (
+	"log"
 	"net/http"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/carmain/servidor-go/biblioteca"
+	"github.com/carmain/servidor-go/cuentas"
 	"github.com/carmain/servidor-go/relay"
 	"github.com/carmain/servidor-go/seguridad"
 	"github.com/carmain/servidor-go/shared"
@@ -12,71 +16,145 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// nuevoRouter arma el servidor completo con su política de seguridad.
-// Separado de main() para poder testear el cableado (health público, el
-// resto protegido) con httptest sin levantar el proceso.
-//
-// apiKey vacía = sin auth (modo LAN de desarrollo, todo funciona como
-// siempre). El rate limit siempre aplica — en LAN limita por IP.
+// loggerSanitizado registra peticiones HTTP sin exponer query strings (?s=token)
+// ni códigos/tokens embebidos en rutas de sesión.
+func loggerSanitizado() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		inicio := time.Now()
+		ruta := c.FullPath()
+		if ruta == "" {
+			// Rutas no registradas (404): enmascarar cualquier token/código
+			// que vaya embebido en el path antes de escribir el log.
+			ruta = seguridad.EnmascararRutaSensible(c.Request.URL.Path)
+		}
+		c.Next()
+		latencia := time.Since(inicio)
+		log.Printf("[http] %s %s -> %d (%v)", c.Request.Method, ruta, c.Writer.Status(), latencia)
+	}
+}
+
+func proxiesConfiables() []string {
+	raw := strings.TrimSpace(os.Getenv("TRUSTED_PROXIES"))
+	if raw == "" {
+		return []string{"127.0.0.1", "::1"}
+	}
+	var res []string
+	for _, p := range strings.Split(raw, ",") {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			res = append(res, p)
+		}
+	}
+	if len(res) == 0 {
+		return []string{"127.0.0.1", "::1"}
+	}
+	return res
+}
+
 func nuevoRouter(apiKey string, rl *seguridad.RateLimiter) *gin.Engine {
-	r := gin.Default()
+	store, _ := cuentas.NewStore("")
+	return nuevoRouterConCuentas(apiKey, rl, store)
+}
 
-	// Solo Caddy (localhost) es proxy confiable. Sin esto gin confía en
-	// TODOS los proxies: un cliente cualquiera podría spoofear
-	// X-Forwarded-For y esquivar el rate limit por IP.
-	_ = r.SetTrustedProxies([]string{"127.0.0.1", "::1"})
+func nuevoRouterConCuentas(apiKey string, rl *seguridad.RateLimiter, store *cuentas.Store) *gin.Engine {
+	r := gin.New()
+	r.Use(gin.Recovery())
+	r.Use(loggerSanitizado())
+	r.Use(seguridad.SecurityHeadersMiddleware())
 
-	// Health público: probe de Caddy/uptime y de la app antes de
-	// configurar la API key. No expone nada sensible.
+	if err := r.SetTrustedProxies(proxiesConfiables()); err != nil {
+		log.Printf("[router] advertencia configurando TrustedProxies: %v", err)
+	}
+
 	r.GET("/api/health", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 	})
 
 	h := biblioteca.NewHandler()
+	ch := cuentas.NewHandler(store)
+	ch.OnCerrarSesiones = func(codigos []string) {
+		for _, cod := range codigos {
+			relay.CerrarSesion(cod)
+		}
+	}
 
-	// Rate limiter para endpoints públicos de sesión: 30 peticiones/minuto por IP
 	rlSesion := seguridad.NewRateLimiter(30, time.Minute)
+	rlRegistro := seguridad.NewRateLimiter(10, time.Hour)
+	rlGlobal := seguridad.NewRateLimiter(300, time.Minute)
 
-	// Iniciar limpieza periódica de sesiones expiradas
 	shared.Sesiones.IniciarLimpiadorPeriodico(5 * time.Minute)
+	if store != nil {
+		store.IniciarLimpiadorPeriodico(15 * time.Minute)
+	}
 
-	// Endpoints públicos de la sesión para la Web del Mecánico (autenticados por el código de sesión o token largo)
+	// Endpoints públicos de la sesión para la Web del Mecánico
 	r.GET("/api/sesion/:codigo", rlSesion.Middleware(), h.ObtenerSesionPublicaHandler)
 	r.POST("/api/sesion/:codigo/propuesta", rlSesion.Middleware(), h.EnviarPropuestaMecanicoHandler)
 
-	// Web del Mecánico (SPA ligera sin registro embebida en el binario)
+	// Web del Mecánico
 	mHandler := webmecanico.Handler()
 	r.GET("/m", mHandler)
 	r.GET("/m/*path", mHandler)
 
-	// Todo lo demás detrás del API key cuando está configurada.
 	protegido := r.Group("/")
 	protegido.Use(seguridad.APIKeyMiddleware(apiKey))
 	{
-		api := protegido.Group("/api", seguridad.CapsMiddleware(64,
-			"marca", "modelo", "trim", "codigo", "motorCodigo", "transCodigo"))
-		// Rate limit SOLO en los endpoints que tocan Gemini (cuenta
-		// también cache hits: 60/min es holgado para un usuario real y
-		// simplifica el razonamiento).
-		api.GET("/plan", rl.Middleware(), h.PlanHandler)
-		api.GET("/motorizacion", rl.Middleware(), h.MotorizacionHandler)
-		api.GET("/componente", rl.Middleware(), h.ComponenteHandler)
-		api.POST("/sesion", h.CrearSesionHandler)
-		api.DELETE("/sesion/:codigo", h.RevocarSesionHandler)
-		api.GET("/sesion/:codigo/propuestas", h.ObtenerPropuestasPendientesHandler)
-		api.POST("/sesion/:codigo/confirmar", h.ConfirmarPropuestasHandler)
+		api := protegido.Group("/api", rlGlobal.Middleware(), seguridad.CapsMiddleware(64,
+			"marca", "modelo", "trim", "codigo", "motorCodigo", "transCodigo", "motorOriginal", "transOriginal"))
+
+		// Autenticación y gestión de cuentas
+		api.POST("/auth/registro",
+			seguridad.MaxBodyBytesMiddleware(16<<10),
+			rlRegistro.Middleware(),
+			ch.RegistroHandler,
+		)
+		api.POST("/auth/login",
+			seguridad.MaxBodyBytesMiddleware(16<<10),
+			rlSesion.Middleware(),
+			ch.LoginHandler,
+		)
+		api.POST("/auth/logout", ch.MiddlewareRequerido(), ch.LogoutHandler)
+		api.GET("/cuenta", ch.MiddlewareRequerido(), ch.ObtenerCuentaHandler)
+		api.DELETE("/cuenta/sesiones", ch.MiddlewareRequerido(), ch.CerrarTodasSesionesHandler)
+		api.POST("/cuenta/vehiculos",
+			seguridad.MaxBodyBytesMiddleware(8<<10),
+			ch.MiddlewareRequerido(),
+			ch.RegistrarVehiculoHandler,
+		)
+		api.DELETE("/cuenta/vehiculos/:id", ch.MiddlewareRequerido(), ch.LiberarVehiculoHandler)
+		api.POST("/cuenta/interes",
+			seguridad.MaxBodyBytesMiddleware(8<<10),
+			rlRegistro.Middleware(),
+			ch.MiddlewareOpcional(),
+			ch.RegistrarInteresHandler,
+		)
+
+		// Endpoints de IA (protegidos por cuenta autenticada + rate limit)
+		api.GET("/plan", ch.MiddlewareRequerido(), rl.Middleware(), h.PlanHandler)
+		api.GET("/motorizacion", ch.MiddlewareRequerido(), rl.Middleware(), h.MotorizacionHandler)
+		api.GET("/componente", ch.MiddlewareRequerido(), rl.Middleware(), h.ComponenteHandler)
+
+		// Sesiones de taller (protegidas por cuenta autenticada + verificación de ownership)
+		api.POST("/sesion",
+			seguridad.MaxBodyBytesMiddleware(256<<10),
+			rlSesion.Middleware(),
+			ch.MiddlewareRequerido(),
+			h.CrearSesionHandler,
+		)
+		api.DELETE("/sesion/:codigo", ch.MiddlewareRequerido(), h.RevocarSesionHandler)
+		api.GET("/sesion/:codigo/propuestas", ch.MiddlewareRequerido(), h.ObtenerPropuestasPendientesHandler)
+		api.POST("/sesion/:codigo/confirmar", ch.MiddlewareRequerido(), h.ConfirmarPropuestasHandler)
 	}
-	// El WebSocket también: el middleware corre en el handshake HTTP del
-	// upgrade, antes de que relay.Handler valide la sesión.
-	protegido.GET("/relay", relay.Handler)
+
+	// S-24 / P0-7: El relay WebSocket permanece desactivado por defecto mientras la app
+	// móvil usa exclusivamente el buzón store-and-forward por HTTPS. Activar solo con ENABLE_RELAY=true.
+	if os.Getenv("ENABLE_RELAY") == "true" {
+		protegido.GET("/relay", ch.MiddlewareRequerido(), relay.Handler)
+	}
 
 	return r
 }
 
-// rateLimitProduccion es la política por defecto del servidor: 60
-// peticiones por minuto por clave/IP — de sobra para el uso real de la
-// app (búsquedas con debounce) y un techo firme para un abuso de la
-// cuota de Gemini.
 func rateLimitProduccion() *seguridad.RateLimiter {
 	return seguridad.NewRateLimiter(60, time.Minute)
 }

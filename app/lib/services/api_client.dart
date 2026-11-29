@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 
 import '../models/motorizacion.dart';
 import '../models/plan_mantenimiento.dart';
+import '../models/plan_suscripcion.dart';
 import '../models/vehiculo.dart';
 import 'plan_parser.dart';
 
@@ -11,20 +12,25 @@ import 'plan_parser.dart';
 /// Responsabilidades del backend:
 /// - `GET /api/plan` — biblioteca de planes (cache compartido o investiga con IA)
 /// - `POST /api/sesion` — crear sesión de compartido con mecánico
+/// - `/api/auth/*` y `/api/cuenta/*` — cuentas, autenticación y topes por plan
 /// - WebSocket `/relay` — ruteo de mensajes dueño ↔ mecánico
 class ApiClient {
   final Dio _dio;
   final String? _apiKey;
+  final String? _authToken;
 
   /// [apiKey] se envía como X-Api-Key en cada petición (el servidor la
-  /// exige cuando está expuesto a internet). [adapter] es un seam de
+  /// exige cuando está expuesto a internet). [authToken] identifica la cuenta
+  /// autenticada (Authorization: Bearer). [adapter] es un seam de
   /// tests: permite capturar los requests sin tocar la red.
   ApiClient({
     String baseUrl = 'http://localhost:8080',
     String? apiKey,
+    String? authToken,
     Duration connectTimeout = const Duration(seconds: 4),
     HttpClientAdapter? adapter,
   })  : _apiKey = (apiKey == null || apiKey.isEmpty) ? null : apiKey,
+        _authToken = (authToken == null || authToken.isEmpty) ? null : authToken,
         _dio = Dio(BaseOptions(
           baseUrl: baseUrl,
           connectTimeout: connectTimeout,
@@ -38,9 +44,18 @@ class ApiClient {
     if (_apiKey != null) {
       _dio.options.headers['X-Api-Key'] = _apiKey;
     }
+    if (_authToken != null) {
+      _dio.options.headers['Authorization'] = 'Bearer $_authToken';
+    }
     if (adapter != null) _dio.httpClientAdapter = adapter;
     if (kDebugMode) {
-      _dio.interceptors.add(LogInterceptor(responseBody: true));
+      // Nunca loguear headers ni bodies sensibles (Authorization, X-Api-Key, etc.).
+      _dio.interceptors.add(LogInterceptor(
+        requestHeader: false,
+        responseHeader: false,
+        requestBody: false,
+        responseBody: false,
+      ));
     }
   }
 
@@ -50,10 +65,15 @@ class ApiClient {
   /// La API key configurada (null si no hay) — tests y diagnósticos.
   String? get apiKey => _apiKey;
 
+  /// El token Bearer de la cuenta activa (null si no hay sesión iniciada).
+  String? get authToken => _authToken;
+
   /// Headers del handshake del WebSocket del relay: el middleware de
   /// auth del servidor los valida durante el upgrade.
-  Map<String, String> relayHeaders() =>
-      _apiKey == null ? const {} : {'X-Api-Key': _apiKey};
+  Map<String, String> relayHeaders() => {
+        if (_apiKey != null) 'X-Api-Key': _apiKey,
+        if (_authToken != null) 'Authorization': 'Bearer $_authToken',
+      };
 
   /// Prueba de conexión: GET /api/health con timeout corto. Retorna la
   /// latencia; lanza DioException si falla.
@@ -223,15 +243,131 @@ class ApiClient {
     if (snapshot != null) payload['snapshot'] = snapshot;
     if (deviceId != null) payload['deviceId'] = deviceId;
 
-    final response = await _dio.post('/api/sesion', data: payload);
-    final codigo = response.data['codigo'] as String;
-    final tokenLargo = response.data['tokenLargo'] as String?;
-    final expiraEnStr = response.data['expiraEn'] as String?;
-    final expiraEn = expiraEnStr != null
-        ? DateTime.parse(expiraEnStr)
-        : DateTime.now().add(duracion);
+    try {
+      final response = await _dio.post('/api/sesion', data: payload);
+      final codigo = response.data['codigo'] as String;
+      final tokenLargo = response.data['tokenLargo'] as String?;
+      final expiraEnStr = response.data['expiraEn'] as String?;
+      final expiraEn = expiraEnStr != null
+          ? DateTime.parse(expiraEnStr)
+          : DateTime.now().add(duracion);
 
-    return (codigo: codigo, tokenLargo: tokenLargo, expiraEn: expiraEn);
+      return (codigo: codigo, tokenLargo: tokenLargo, expiraEn: expiraEn);
+    } on DioException catch (e) {
+      final quota = _intentarParsearQuotaExceeded(e, recurso: 'sesiones');
+      if (quota != null) throw quota;
+      rethrow;
+    }
+  }
+
+  // ─────────────────────────── Cuentas y Planes ───────────────────────────
+
+  QuotaExceededException? _intentarParsearQuotaExceeded(
+    DioException e, {
+    required String recurso,
+  }) {
+    final res = e.response;
+    if (res?.statusCode == 403 && res?.data is Map) {
+      final map = Map<String, dynamic>.from(res!.data as Map);
+      if (map['code'] == 'QUOTA_EXCEEDED') {
+        final plan = TipoPlanSuscripcion.fromApi(map['plan'] as String?);
+        final max = (map['maxVehiculos'] as int?) ??
+            (map['maxSesionesActivas'] as int?);
+        return QuotaExceededException(
+          mensaje: (map['error'] as String?) ??
+              'Alcanzaste el límite de tu plan ${plan.label}.',
+          recurso: recurso,
+          planActual: plan,
+          maxPermitido: (max == null || max <= 0) ? null : max,
+        );
+      }
+    }
+    return null;
+  }
+
+  /// Inicia sesión con correo y contraseña en el backend Go.
+  Future<({String token, CuentaUsuario cuenta})> loginCuenta({
+    required String email,
+    required String password,
+  }) async {
+    final response = await _dio.post('/api/auth/login', data: {
+      'email': email.trim(),
+      'password': password,
+    });
+    final data = Map<String, dynamic>.from(response.data as Map);
+    final token = data['token'] as String;
+    final cuenta =
+        CuentaUsuario.fromJson(Map<String, dynamic>.from(data['cuenta'] as Map));
+    return (token: token, cuenta: cuenta);
+  }
+
+  /// Crea una cuenta nueva en el backend Go (arranca en Plan Gratis).
+  Future<({String token, CuentaUsuario cuenta})> registrarCuenta({
+    required String email,
+    required String password,
+    String? nombre,
+  }) async {
+    final response = await _dio.post('/api/auth/registro', data: {
+      'email': email.trim(),
+      'password': password,
+      if (nombre != null && nombre.trim().isNotEmpty) 'nombre': nombre.trim(),
+    });
+    final data = Map<String, dynamic>.from(response.data as Map);
+    final token = data['token'] as String;
+    final cuenta =
+        CuentaUsuario.fromJson(Map<String, dynamic>.from(data['cuenta'] as Map));
+    return (token: token, cuenta: cuenta);
+  }
+
+  /// Cierra la sesión actual en el backend.
+  Future<void> logoutCuenta() async {
+    await _dio.post('/api/auth/logout');
+  }
+
+  /// Obtiene los datos, plan y cupos actualizados de la cuenta autenticada.
+  Future<CuentaUsuario> obtenerCuenta() async {
+    final response = await _dio.get('/api/cuenta');
+    final data = Map<String, dynamic>.from(response.data as Map);
+    return CuentaUsuario.fromJson(
+        Map<String, dynamic>.from(data['cuenta'] as Map));
+  }
+
+  /// Registra un vehículo en el cupo de la cuenta autenticada.
+  /// Lanza [QuotaExceededException] si supera el tope del plan.
+  Future<CuentaUsuario> registrarVehiculoEnCuenta(String vehiculoId) async {
+    try {
+      final response = await _dio.post('/api/cuenta/vehiculos', data: {
+        'vehiculoId': vehiculoId,
+      });
+      final data = Map<String, dynamic>.from(response.data as Map);
+      return CuentaUsuario.fromJson(
+          Map<String, dynamic>.from(data['cuenta'] as Map));
+    } on DioException catch (e) {
+      final quota = _intentarParsearQuotaExceeded(e, recurso: 'vehiculos');
+      if (quota != null) throw quota;
+      rethrow;
+    }
+  }
+
+  /// Libera un vehículo del cupo de la cuenta autenticada.
+  Future<CuentaUsuario> liberarVehiculoEnCuenta(String vehiculoId) async {
+    final response = await _dio.delete('/api/cuenta/vehiculos/$vehiculoId');
+    final data = Map<String, dynamic>.from(response.data as Map);
+    return CuentaUsuario.fromJson(
+        Map<String, dynamic>.from(data['cuenta'] as Map));
+  }
+
+  /// Registra interés en lista de espera para CarMain Plus o Taller Pro.
+  Future<void> registrarInteresPlan({
+    required TipoPlanSuscripcion plan,
+    required CicloFacturacion ciclo,
+    String? email,
+  }) async {
+    await _dio.post('/api/cuenta/interes', data: {
+      'plan': plan.apiValue,
+      'ciclo': ciclo.apiValue,
+      if (email != null && email.trim().isNotEmpty) 'email': email.trim(),
+    });
   }
 
   /// Revoca una sesión de compartido activa.
@@ -267,7 +403,13 @@ class ApiClient {
 
   /// URL del WebSocket para el relay.
   String relayUrl(String sesionCodigo) {
+    final uri = Uri.tryParse(_dio.options.baseUrl);
+    if (uri != null && (uri.scheme == 'http' || uri.scheme == 'https')) {
+      final wsScheme = uri.scheme == 'https' ? 'wss' : 'ws';
+      final wsBase = uri.replace(scheme: wsScheme).toString().replaceAll(RegExp(r'/+$'), '');
+      return '$wsBase/relay?sesion=${Uri.encodeQueryComponent(sesionCodigo)}';
+    }
     final base = _dio.options.baseUrl.replaceFirst('http', 'ws');
-    return '$base/relay?sesion=$sesionCodigo';
+    return '$base/relay?sesion=${Uri.encodeQueryComponent(sesionCodigo)}';
   }
 }

@@ -109,12 +109,24 @@ Map<String, dynamic>? _sanearItem(Map<String, dynamic> item) {
   final descripcion = item['descripcion'];
   if (descripcion is! String || descripcion.trim().isEmpty) return null;
   final intervaloKm = item['intervaloKm'];
-  if (intervaloKm is! num || intervaloKm <= 0) return null;
+  if (intervaloKm is! num || !intervaloKm.isFinite || intervaloKm <= 0 || intervaloKm > 1000000) {
+    return null;
+  }
   item['intervaloKm'] = intervaloKm.toInt();
 
-  // Opcionales: si vienen con tipo incorrecto, fuera.
-  if (item['intervaloMeses'] is! num) item.remove('intervaloMeses');
-  if (item['intervaloSeveroKm'] is! num) item.remove('intervaloSeveroKm');
+  // Opcionales: validar tipo entero positivo y rangos seguros.
+  final meses = item['intervaloMeses'];
+  if (meses is! num || !meses.isFinite || meses <= 0 || meses > 240) {
+    item.remove('intervaloMeses');
+  } else {
+    item['intervaloMeses'] = meses.toInt();
+  }
+  final severo = item['intervaloSeveroKm'];
+  if (severo is! num || !severo.isFinite || severo <= 0 || severo > 1000000) {
+    item.remove('intervaloSeveroKm');
+  } else {
+    item['intervaloSeveroKm'] = severo.toInt();
+  }
   if (item['esVigilanciaSwap'] is! bool) item['esVigilanciaSwap'] = false;
 
   if (item['id'] is! String || (item['id'] as String).isEmpty) {

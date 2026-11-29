@@ -1,35 +1,38 @@
-// Package seguridad contiene los middlewares que protegen la API cuando
-// el servidor está expuesto a internet (VPS): autenticación por shared
-// secret, rate limiting en memoria y caps de parámetros.
-//
-// Sin API_KEY configurada todo es no-op — el servidor se comporta
-// exactamente como en el modo LAN de desarrollo.
+// Package seguridad contiene los middlewares que protegen la API:
+// autenticación por shared secret, headers de seguridad, límite de cuerpo,
+// rate limiting en memoria y caps de parámetros.
 package seguridad
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
 )
 
-// APIKeyMiddleware exige el header X-Api-Key cuando apiKey está
-// configurada. Comparación constant-time: no revela timing del prefijo
-// correcto (la diferencia de longitud sí se filtra — ConstantTimeCompare
-// retorna inmediato si difieren; fuga aceptable y práctica estándar).
-//
-// apiKey vacía = middleware no-op (compatibilidad LAN).
+// APIKeyMiddleware exige el header X-Api-Key cuando apiKey está configurada.
+// Compara hashes SHA-256 en tiempo constante para no filtrar la longitud de apiKey.
+// apiKey vacía = middleware no-op (solo permitido en LAN dev cuando main.go lo autoriza).
 func APIKeyMiddleware(apiKey string) gin.HandlerFunc {
+	expectedHash := sha256.Sum256([]byte(apiKey))
 	return func(c *gin.Context) {
 		if apiKey == "" {
 			c.Next()
 			return
 		}
 		provista := c.GetHeader("X-Api-Key")
-		if subtle.ConstantTimeCompare([]byte(provista), []byte(apiKey)) != 1 {
+		if provista == "" {
+			c.AbortWithStatusJSON(http.StatusUnauthorized,
+				gin.H{"error": "API key inválida o ausente"})
+			return
+		}
+		actualHash := sha256.Sum256([]byte(provista))
+		if subtle.ConstantTimeCompare(actualHash[:], expectedHash[:]) != 1 {
 			c.AbortWithStatusJSON(http.StatusUnauthorized,
 				gin.H{"error": "API key inválida o ausente"})
 			return
@@ -38,10 +41,45 @@ func APIKeyMiddleware(apiKey string) gin.HandlerFunc {
 	}
 }
 
-// RateLimiter es un limitador fixed-window en memoria, por IP. Suficiente
-// para proteger la cuota de Gemini de un abuso accidental o
-// malintencionado; no pretende ser infraestructura de producción
-// multi-instancia.
+// SecurityHeadersMiddleware añade cabeceras defensivas en todas las respuestas HTTP.
+func SecurityHeadersMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Header("X-Frame-Options", "DENY")
+		c.Header("Referrer-Policy", "no-referrer")
+		c.Header("X-XSS-Protection", "0")
+		if strings.HasPrefix(c.Request.URL.Path, "/api/") {
+			c.Header("Cache-Control", "no-store")
+		}
+		c.Next()
+	}
+}
+
+// MaxBodyBytesMiddleware acota el tamaño máximo del cuerpo HTTP por ruta.
+func MaxBodyBytesMiddleware(maxBytes int64) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.Request.Body != nil {
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBytes)
+		}
+		c.Next()
+	}
+}
+
+// SanitizeLog elimina saltos de línea y caracteres de control para evitar log injection.
+func SanitizeLog(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r == '\r' || r == '\n' || r == '\t' || r < 0x20 {
+			b.WriteByte(' ')
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// RateLimiter es un limitador fixed-window en memoria por clave (IP o cuenta).
 type RateLimiter struct {
 	mu          sync.Mutex
 	limite      int
@@ -51,13 +89,11 @@ type RateLimiter struct {
 }
 
 type cubeta struct {
-	usos   int
-	inicio time.Time
+	usos       int
+	inicio     time.Time
+	ultimoPaso time.Time
 }
 
-// maxCubetas: tope duro del mapa — con IPs rotativas (avalancha IPv6,
-// modo LAN sin key) crecería sin límite. Al pasarlo se purga lo expirado
-// y se evicta al azar hasta el tope.
 const maxCubetas = 4096
 
 func NewRateLimiter(limite int, ventana time.Duration) *RateLimiter {
@@ -69,7 +105,6 @@ func NewRateLimiter(limite int, ventana time.Duration) *RateLimiter {
 }
 
 // Permitir registra un uso de la clave y reporta si pasa el límite.
-// reintentoEn es cuánto falta para que la ventana se reinicie (0 si pasó).
 func (rl *RateLimiter) Permitir(clave string) (ok bool, reintentoEn time.Duration) {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
@@ -77,8 +112,7 @@ func (rl *RateLimiter) Permitir(clave string) (ok bool, reintentoEn time.Duratio
 	ahora := time.Now()
 	cub, existe := rl.cubetas[clave]
 	if !existe || ahora.Sub(cub.inicio) >= rl.ventana {
-		// Ventana nueva: reemplaza (o crea) la cubeta.
-		rl.cubetas[clave] = &cubeta{usos: 1, inicio: ahora}
+		rl.cubetas[clave] = &cubeta{usos: 1, inicio: ahora, ultimoPaso: ahora}
 		if len(rl.cubetas) > maxCubetas {
 			rl.purgar(ahora)
 		}
@@ -86,19 +120,15 @@ func (rl *RateLimiter) Permitir(clave string) (ok bool, reintentoEn time.Duratio
 	}
 
 	cub.usos++
+	cub.ultimoPaso = ahora
 	if cub.usos > rl.limite {
 		return false, rl.ventana - ahora.Sub(cub.inicio)
 	}
 	return true, 0
 }
 
-// purgar acota el mapa cuando supera maxCubetas. El escaneo completo está
-// amortizado a lo sumo una vez por ventana: bajo avalancha de IPs
-// rotativas, un escaneo por inserción sería cuadrático bajo el mutex
-// global (medido: 20k IPs → ~6s de CPU serializada). Si tras purgar
-// siguen sobrando cubetas frescas, se evicta al azar hasta el tope —
-// preferible degradar la cuota de alguien antes que colapsar el mutex.
-// Llamado con el lock tomado.
+// purgar elimina primero cubetas expiradas y, si aún supera maxCubetas,
+// evicta la menos recientemente usada (LRU) en lugar de elegir al azar.
 func (rl *RateLimiter) purgar(ahora time.Time) {
 	if ahora.Sub(rl.ultimaPurga) >= rl.ventana {
 		rl.ultimaPurga = ahora
@@ -109,18 +139,25 @@ func (rl *RateLimiter) purgar(ahora time.Time) {
 		}
 	}
 	for len(rl.cubetas) > maxCubetas {
-		for clave := range rl.cubetas {
-			delete(rl.cubetas, clave)
+		var claveVieja string
+		var minTiempo time.Time
+		primera := true
+		for clave, cub := range rl.cubetas {
+			if primera || cub.ultimoPaso.Before(minTiempo) {
+				claveVieja = clave
+				minTiempo = cub.ultimoPaso
+				primera = false
+			}
+		}
+		if claveVieja != "" {
+			delete(rl.cubetas, claveVieja)
+		} else {
 			break
 		}
 	}
 }
 
-// Middleware aplica el rate limit por petición. El balde es por IP del
-// cliente: con la key horneada en el build todos los dispositivos
-// legítimos comparten la MISMA key, así que contar por key los fundiría
-// en un solo balde global — por IP cada dispositivo tiene su cuota.
-// Detrás de Caddy, ClientIP() resuelve la IP real (SetTrustedProxies).
+// Middleware aplica el rate limit por petición usando c.ClientIP().
 func (rl *RateLimiter) Middleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if ok, reintentoEn := rl.Permitir(c.ClientIP()); !ok {
@@ -135,9 +172,7 @@ func (rl *RateLimiter) Middleware() gin.HandlerFunc {
 	}
 }
 
-// CapsMiddleware rechaza con 400 cualquier query param listado que
-// exceda maxChars. Higiene básica contra payloads absurdos en los
-// endpoints que alimentan prompts de Gemini.
+// CapsMiddleware rechaza con 400 cualquier query param listado que exceda maxChars.
 func CapsMiddleware(maxChars int, params ...string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		for _, p := range params {
@@ -149,5 +184,114 @@ func CapsMiddleware(maxChars int, params ...string) gin.HandlerFunc {
 			}
 		}
 		c.Next()
+	}
+}
+
+// EnmascararRutaSensible oculta tokens o códigos embebidos en rutas no registradas
+// (por ejemplo 404 en /api/sesion/<token> o /m/<token>) antes de escribir logs.
+func EnmascararRutaSensible(path string) string {
+	limpio := SanitizeLog(path)
+	partes := strings.Split(limpio, "/")
+	for i := 0; i < len(partes)-1; i++ {
+		if (partes[i] == "sesion" || partes[i] == "m") && partes[i+1] != "" {
+			partes[i+1] = "***"
+		}
+	}
+	return strings.Join(partes, "/")
+}
+
+type entradaFallos struct {
+	consecutivos  int
+	ultimoFallo   time.Time
+	bloqueadoHasta time.Time
+}
+
+// FailureBlocker bloquea temporalmente claves (por ejemplo IPs) que acumulan
+// demasiados fallos consecutivos de códigos/tokens inválidos (anti-fuerza bruta S-21).
+type FailureBlocker struct {
+	mu          sync.Mutex
+	maxFallos   int
+	bloqueo     time.Duration
+	entradas    map[string]*entradaFallos
+}
+
+func NewFailureBlocker(maxFallos int, bloqueo time.Duration) *FailureBlocker {
+	return &FailureBlocker{
+		maxFallos: maxFallos,
+		bloqueo:   bloqueo,
+		entradas:  make(map[string]*entradaFallos),
+	}
+}
+
+// EstaBloqueada indica si la clave tiene un bloqueo temporal vigente y cuánto falta.
+func (fb *FailureBlocker) EstaBloqueada(clave string) (bool, time.Duration) {
+	ahora := time.Now()
+	fb.mu.Lock()
+	defer fb.mu.Unlock()
+
+	ent, ok := fb.entradas[clave]
+	if !ok {
+		return false, 0
+	}
+	if ahora.Before(ent.bloqueadoHasta) {
+		return true, ent.bloqueadoHasta.Sub(ahora)
+	}
+	return false, 0
+}
+
+// RegistrarFallo incrementa el contador consecutivo y activa el bloqueo al llegar al umbral.
+func (fb *FailureBlocker) RegistrarFallo(clave string) (bloqueada bool, restante time.Duration) {
+	ahora := time.Now()
+	fb.mu.Lock()
+	defer fb.mu.Unlock()
+
+	ent, ok := fb.entradas[clave]
+	if !ok {
+		ent = &entradaFallos{}
+		fb.entradas[clave] = ent
+		if len(fb.entradas) > maxCubetas {
+			fb.purgarLocked(ahora)
+		}
+	} else if ahora.Sub(ent.ultimoFallo) > fb.bloqueo && ahora.After(ent.bloqueadoHasta) {
+		ent.consecutivos = 0
+	}
+
+	ent.consecutivos++
+	ent.ultimoFallo = ahora
+	if ent.consecutivos >= fb.maxFallos {
+		ent.bloqueadoHasta = ahora.Add(fb.bloqueo)
+		return true, fb.bloqueo
+	}
+	return false, 0
+}
+
+// RegistrarExito limpia el historial de fallos consecutivos para la clave.
+func (fb *FailureBlocker) RegistrarExito(clave string) {
+	fb.mu.Lock()
+	delete(fb.entradas, clave)
+	fb.mu.Unlock()
+}
+
+func (fb *FailureBlocker) purgarLocked(ahora time.Time) {
+	for k, ent := range fb.entradas {
+		if ahora.After(ent.bloqueadoHasta) && ahora.Sub(ent.ultimoFallo) > fb.bloqueo {
+			delete(fb.entradas, k)
+		}
+	}
+	for len(fb.entradas) > maxCubetas {
+		var vieja string
+		var minT time.Time
+		primera := true
+		for k, ent := range fb.entradas {
+			if primera || ent.ultimoFallo.Before(minT) {
+				vieja = k
+				minT = ent.ultimoFallo
+				primera = false
+			}
+		}
+		if vieja == "" {
+			break
+		}
+		delete(fb.entradas, vieja)
 	}
 }

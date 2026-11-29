@@ -5,11 +5,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../models/vehiculo.dart';
 import '../../providers/providers.dart';
+import '../../providers/suscripcion_providers.dart';
 import '../../theme/ios_theme.dart';
 import '../../widgets/actualizar_km_dialog.dart';
 import '../../widgets/eliminar_vehiculo_dialog.dart';
 import '../crear_vehiculo/crear_vehiculo_screen.dart';
 import '../detalle_vehiculo/detalle_vehiculo_screen.dart';
+import '../planes/planes_screen.dart';
 import 'garaje_sidebar.dart';
 
 /// Shell principal de CarMain con arquitectura de **menú lateral casi pantalla
@@ -45,6 +47,11 @@ class _GarageShellScreenState extends ConsumerState<GarageShellScreen>
       curve: Curves.easeOutCubic,
       reverseCurve: Curves.easeInCubic,
     );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        ref.read(cuentaActualProvider.notifier).refrescar();
+      }
+    });
   }
 
   @override
@@ -155,6 +162,13 @@ class _GarageShellScreenState extends ConsumerState<GarageShellScreen>
                   onCrearVehiculo: () {
                     _cerrarMenu();
                     _navegarCrearVehiculo(context);
+                  },
+                  onAbrirPlanes: () {
+                    _cerrarMenu();
+                    Navigator.push(
+                      context,
+                      CupertinoPageRoute(builder: (_) => const PlanesScreen()),
+                    );
                   },
                   onEditarVehiculo: (vehiculo) {
                     _cerrarMenu();
@@ -270,6 +284,11 @@ class _GarageShellScreenState extends ConsumerState<GarageShellScreen>
   }
 
   void _navegarCrearVehiculo(BuildContext context) {
+    final cupo = ref.read(cupoVehiculosProvider);
+    if (!cupo.puedeAgregar) {
+      mostrarPaywallLimiteVehiculo(context, cupo: cupo);
+      return;
+    }
     Navigator.push(
       context,
       CupertinoPageRoute(builder: (_) => const CrearVehiculoScreen()),

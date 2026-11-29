@@ -238,5 +238,25 @@ void main() {
 
       expect(find.text('?'), findsOneWidget);
     });
+
+    testWidgets('usa badge claro en modo oscuro para mantener contraste de logos oscuros (KIA, Toyota)',
+        (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(),
+          home: const Scaffold(
+            body: VehiculoAvatar(
+              marca: 'KIA',
+              size: 56,
+            ),
+          ),
+        ),
+      );
+
+      final container = tester.widget<Container>(find.byType(Container).first);
+      final deco = container.decoration as BoxDecoration;
+      expect(deco.color, isNotNull);
+      expect(deco.color!.computeLuminance(), greaterThan(0.75));
+    });
   });
 }

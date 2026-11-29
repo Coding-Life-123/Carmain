@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../providers/providers.dart';
+import '../../providers/suscripcion_providers.dart';
 import '../../services/api_client.dart';
 import '../garage/garage_shell_screen.dart';
 
@@ -105,6 +106,43 @@ class _EditarServidorDialogState extends ConsumerState<EditarServidorDialog> {
       setState(() => _error = err);
       return;
     }
+
+    // S-18: cambiar de servidor redirige TODOS los datos (API key, snapshot,
+    // peticiones) al destino nuevo. Exigir confirmación explícita y no
+    // reenviar el token de cuenta al servidor nuevo: se cierra la sesión
+    // y el usuario vuelve a autenticarse contra el nuevo destino.
+    final normalizada = ServidorUrlNotifier.normalizar(url);
+    final actual = ServidorUrlNotifier.normalizar(widget.initialUrl);
+    if (normalizada != actual) {
+      final confirmo = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('¿Apuntar a otro servidor?'),
+          content: const Text(
+            'La app enviará desde ahora tus datos de vehículo y todas las '
+            'peticiones a este servidor nuevo.\n\n'
+            'Por seguridad se cerrará tu sesión: deberás volver a iniciar '
+            'sesión contra el nuevo servidor.\n\n'
+            'Solo apunta a servidores de tu confianza.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Cambiar servidor'),
+            ),
+          ],
+        ),
+      );
+      if (confirmo != true) return;
+      // El token de la cuenta NUNCA viaja al servidor nuevo sin re-login.
+      await ref.read(authTokenProvider.notifier).setToken(null);
+      await ref.read(cuentaActualProvider.notifier).actualizarLocal(null);
+    }
+
     await ref.read(servidorUrlProvider.notifier).setUrl(url);
     await ref
         .read(servidorApiKeyProvider.notifier)
@@ -129,9 +167,30 @@ class _EditarServidorDialogState extends ConsumerState<EditarServidorDialog> {
               errorText: _error,
             ),
             onChanged: (_) {
-              if (_error != null) setState(() => _error = null);
+              // Reconstruir siempre: el indicador de "servidor no oficial"
+              // (S-18) debe reaccionar en vivo mientras se escribe la URL.
+              setState(() => _error = null);
             },
           ),
+          if (_esUrlNoOficial(_urlController.text)) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Icon(Icons.warning_amber_rounded,
+                    size: 18, color: Theme.of(context).colorScheme.error),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Servidor no oficial: la app enviará tus datos aquí '
+                    'y se cerrará tu sesión al guardar.',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                  ),
+                ),
+              ],
+            ),
+          ],
           const SizedBox(height: 12),
           TextField(
             controller: _keyController,
@@ -192,6 +251,15 @@ class _EditarServidorDialogState extends ConsumerState<EditarServidorDialog> {
         ),
       ],
     );
+  }
+
+  /// true cuando la URL escrita difiere del servidor oficial del build
+  /// (indicador visual S-18 mientras el override esté activo).
+  bool _esUrlNoOficial(String valor) {
+    final normalizada = ServidorUrlNotifier.normalizar(valor);
+    return normalizada.isNotEmpty &&
+        normalizada !=
+            ServidorUrlNotifier.normalizar(ServidorUrlNotifier.urlPorDefecto);
   }
 
   String? _validarUrl(String valor) {

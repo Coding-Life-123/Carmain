@@ -84,8 +84,6 @@ class VehiculoHeroCard extends StatelessWidget {
                               vehiculo: vehiculo,
                               size: 66,
                               borderRadius: 16,
-                              backgroundColor:
-                                  cm.secondarySurface.withValues(alpha: 0.6),
                             ),
                           ),
                         ),

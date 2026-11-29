@@ -4,50 +4,70 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/carmain/servidor-go/cuentas"
+	"github.com/carmain/servidor-go/seguridad"
 	"github.com/carmain/servidor-go/shared"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 )
 
-// upgrader configura el upgrade de HTTP a WebSocket.
-// CheckOrigin permite todos los orígenes (CORS se maneja en middleware de gin).
+const (
+	wsReadLimit   = 64 * 1024 // 64 KB máximo por mensaje WebSocket
+	wsPongWait    = 60 * time.Second
+	wsPingPeriod  = 45 * time.Second
+	wsWriteWait   = 10 * time.Second
+)
+
+// upgrader configura el upgrade de HTTP a WebSocket validando Origin.
 var upgrader = websocket.Upgrader{
 	CheckOrigin: func(r *http.Request) bool {
-		return true
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if origin == "" {
+			// Clientes móviles/nativos no envían Origin en el handshake WS.
+			return true
+		}
+		u, err := url.Parse(origin)
+		if err != nil {
+			return false
+		}
+		// Solo aceptar mismo host (previene Cross-Site WebSocket Hijacking desde navegadores).
+		return strings.EqualFold(u.Host, r.Host)
 	},
 }
 
-// conexion representa una conexión WebSocket activa de un dispositivo.
 type conexion struct {
 	ws       *websocket.Conn
 	deviceID string
-	mu       sync.Mutex // protege escrituras concurrentes al WebSocket
+	mu       sync.Mutex
 }
 
-// sesionConexiones agrupa las conexiones activas de una sesión de relay.
+func (c *conexion) escribir(msgType int, data []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_ = c.ws.SetWriteDeadline(time.Now().Add(wsWriteWait))
+	return c.ws.WriteMessage(msgType, data)
+}
+
 type sesionConexiones struct {
-	conexiones map[string]*conexion // deviceID → conexion
+	conexiones map[string]*conexion
 	mu         sync.RWMutex
 }
 
-// Hub es el hub global del relay que rutea mensajes entre dispositivos
-// de la misma sesión. Los mensajes son efímeros: se entregan al destinatario
-// y se descartan. No hay persistencia.
+// Hub es el hub global del relay que rutea mensajes entre dispositivos de la misma sesión.
 type Hub struct {
-	sesiones map[string]*sesionConexiones // código de sesión → conexiones
+	sesiones map[string]*sesionConexiones // código canónico de sesión -> conexiones
 	mu       sync.RWMutex
 }
 
-// hubGlobal es la instancia compartida del hub de relay.
 var hubGlobal = &Hub{
 	sesiones: make(map[string]*sesionConexiones),
 }
 
-// obtenerOcrearSesion obtiene el grupo de conexiones para una sesión,
-// creándolo si no existe. Thread-safe con doble check.
 func (h *Hub) obtenerOcrearSesion(codigo string) *sesionConexiones {
 	h.mu.RLock()
 	s, ok := h.sesiones[codigo]
@@ -58,7 +78,6 @@ func (h *Hub) obtenerOcrearSesion(codigo string) *sesionConexiones {
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	// Doble check: pudo haberse creado entre el RUnlock y el Lock
 	if s, ok := h.sesiones[codigo]; ok {
 		return s
 	}
@@ -69,17 +88,20 @@ func (h *Hub) obtenerOcrearSesion(codigo string) *sesionConexiones {
 	return s
 }
 
-// registrar añade una conexión a una sesión.
-func (h *Hub) registrar(codigo, deviceID string, conn *conexion) {
+// registrar añade una conexión si el deviceID no está ocupado por otra conexión activa.
+func (h *Hub) registrar(codigo, deviceID string, conn *conexion) bool {
 	s := h.obtenerOcrearSesion(codigo)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, ocupada := s.conexiones[deviceID]; ocupada {
+		return false
+	}
 	s.conexiones[deviceID] = conn
+	return true
 }
 
-// desregistrar elimina una conexión de una sesión.
-// Si la sesión queda sin conexiones, la limpia del hub.
-func (h *Hub) desregistrar(codigo, deviceID string) {
+// desregistrar elimina solo si la conexión coincide con la registrada (evita borrar reemplazos).
+func (h *Hub) desregistrar(codigo, deviceID string, conn *conexion) {
 	h.mu.RLock()
 	s, ok := h.sesiones[codigo]
 	h.mu.RUnlock()
@@ -87,13 +109,12 @@ func (h *Hub) desregistrar(codigo, deviceID string) {
 		return
 	}
 
-	// Eliminar la conexión del dispositivo de la sesión
 	s.mu.Lock()
-	delete(s.conexiones, deviceID)
+	if actual, ok := s.conexiones[deviceID]; ok && actual == conn {
+		delete(s.conexiones, deviceID)
+	}
 	s.mu.Unlock()
 
-	// Limpiar la sesión del hub si no tiene más conexiones.
-	// Importante: adquirimos h.mu antes de s.mu para evitar deadlock.
 	h.mu.Lock()
 	s, ok = h.sesiones[codigo]
 	if ok {
@@ -107,8 +128,33 @@ func (h *Hub) desregistrar(codigo, deviceID string) {
 	h.mu.Unlock()
 }
 
-// rutear envía un mensaje al dispositivo destinatario dentro de la sesión.
-// Retorna true si el mensaje se entregó, false si el destinatario no existe.
+// CerrarSesion cierra todas las conexiones activas de una sesión revocada.
+func CerrarSesion(codigo string) {
+	hubGlobal.mu.Lock()
+	s, ok := hubGlobal.sesiones[codigo]
+	if ok {
+		delete(hubGlobal.sesiones, codigo)
+	}
+	hubGlobal.mu.Unlock()
+	if !ok {
+		return
+	}
+
+	s.mu.Lock()
+	conns := make([]*conexion, 0, len(s.conexiones))
+	for k, c := range s.conexiones {
+		conns = append(conns, c)
+		delete(s.conexiones, k)
+	}
+	s.mu.Unlock()
+
+	for _, c := range conns {
+		c.mu.Lock()
+		_ = c.ws.Close()
+		c.mu.Unlock()
+	}
+}
+
 func (h *Hub) rutear(codigo, deviceID string, msg []byte) bool {
 	h.mu.RLock()
 	s, ok := h.sesiones[codigo]
@@ -124,33 +170,35 @@ func (h *Hub) rutear(codigo, deviceID string, msg []byte) bool {
 		return false
 	}
 
-	conn.mu.Lock()
-	defer conn.mu.Unlock()
-	return conn.ws.WriteMessage(websocket.TextMessage, msg) == nil
+	return conn.escribir(websocket.TextMessage, msg) == nil
 }
 
-// Handler maneja el upgrade WebSocket para el relay.
-// Query param: ?sesion=<código de sesión>
-//
-// Protocolo:
-// 1. El dispositivo se conecta con ?sesion=CODIGO
-// 2. El primer mensaje debe ser un MensajeRelay con campo "de" = deviceID (identificación)
-// 3. Los mensajes subsecuentes se rutean al destinatario indicado en "para"
-// 4. El payload viaja cifrado E2EE — el relay no lo descifra, solo lo rutea
+// Handler maneja el upgrade WebSocket para el relay con autenticación de cuenta/sesión,
+// límites de frame/deadlines y protección contra suplantación de deviceID.
 func Handler(c *gin.Context) {
-	codigoSesion := c.Query("sesion")
-	if codigoSesion == "" {
+	codigoParam := c.Query("sesion")
+	if codigoParam == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "parámetro 'sesion' requerido"})
 		return
 	}
 
-	// Validar que la sesión existe y está activa
-	if _, ok := shared.Sesiones.Validar(codigoSesion); !ok {
+	sesion, ok := shared.Sesiones.Validar(codigoParam)
+	if !ok {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "sesión inválida o expirada"})
 		return
 	}
 
-	// Upgrade a WebSocket
+	// Si la sesión pertenece a una cuenta, validar que el dueño del socket sea esa cuenta.
+	if sesion.CuentaID != "" {
+		cuentaAuth, hayCuenta := cuentas.DesdeContext(c)
+		if !hayCuenta || cuentaAuth.ID != sesion.CuentaID {
+			c.JSON(http.StatusForbidden, gin.H{"error": "no autorizado para esta sesión"})
+			return
+		}
+	}
+
+	codigoCanonico := sesion.Codigo
+
 	ws, err := upgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
 		log.Printf("[relay] error upgrade websocket: %v", err)
@@ -158,76 +206,106 @@ func Handler(c *gin.Context) {
 	}
 	defer ws.Close()
 
-	// El primer mensaje debe ser de identificación del dispositivo
+	ws.SetReadLimit(wsReadLimit)
+	_ = ws.SetReadDeadline(time.Now().Add(wsPongWait))
+	ws.SetPongHandler(func(string) error {
+		return ws.SetReadDeadline(time.Now().Add(wsPongWait))
+	})
+
 	_, msg, err := ws.ReadMessage()
 	if err != nil {
-		log.Printf("[relay] error leyendo identificación: %v", err)
 		return
 	}
 
 	var ident shared.MensajeRelay
 	if err := json.Unmarshal(msg, &ident); err != nil {
-		log.Printf("[relay] error parseando identificación: %v", err)
-		ws.WriteJSON(gin.H{"error": "mensaje de identificación inválido"})
+		_ = ws.SetWriteDeadline(time.Now().Add(wsWriteWait))
+		_ = ws.WriteJSON(gin.H{"error": "mensaje de identificación inválido"})
 		return
 	}
 
-	deviceID := ident.De
-	if deviceID == "" {
-		ws.WriteJSON(gin.H{"error": "deviceID requerido en campo 'de'"})
+	deviceID := strings.TrimSpace(ident.De)
+	if deviceID == "" || len(deviceID) > 64 {
+		_ = ws.SetWriteDeadline(time.Now().Add(wsWriteWait))
+		_ = ws.WriteJSON(gin.H{"error": "deviceID inválido en campo 'de'"})
+		return
+	}
+	if sesion.DuenoDeviceID != "" && deviceID != sesion.DuenoDeviceID && deviceID != sesion.MecanicoDevice {
+		_ = ws.SetWriteDeadline(time.Now().Add(wsWriteWait))
+		_ = ws.WriteJSON(gin.H{"error": "dispositivo no autorizado en esta sesión"})
 		return
 	}
 
-	// Registrar conexión en el hub
 	conn := &conexion{ws: ws, deviceID: deviceID}
-	hubGlobal.registrar(codigoSesion, deviceID, conn)
-	log.Printf("[relay] dispositivo %s conectado a sesión %s", deviceID, codigoSesion)
+	if !hubGlobal.registrar(codigoCanonico, deviceID, conn) {
+		_ = ws.SetWriteDeadline(time.Now().Add(wsWriteWait))
+		_ = ws.WriteJSON(gin.H{"error": "deviceID ya conectado"})
+		return
+	}
+	log.Printf("[relay] dispositivo %s conectado a sesión %s",
+		seguridad.SanitizeLog(deviceID), seguridad.SanitizeLog(codigoCanonico))
 
-	defer func() {
-		hubGlobal.desregistrar(codigoSesion, deviceID)
-		log.Printf("[relay] dispositivo %s desconectado de sesión %s", deviceID, codigoSesion)
+	donePing := make(chan struct{})
+	defer close(donePing)
+	go func() {
+		ticker := time.NewTicker(wsPingPeriod)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				if err := conn.escribir(websocket.PingMessage, nil); err != nil {
+					return
+				}
+			case <-donePing:
+				return
+			}
+		}
 	}()
 
-	// Loop de lectura: rutear mensajes al destinatario
+	defer func() {
+		hubGlobal.desregistrar(codigoCanonico, deviceID, conn)
+		log.Printf("[relay] dispositivo %s desconectado de sesión %s",
+			seguridad.SanitizeLog(deviceID), seguridad.SanitizeLog(codigoCanonico))
+	}()
+
 	for {
 		_, msg, err := ws.ReadMessage()
 		if err != nil {
-			// Error o cierre de conexión
+			break
+		}
+
+		// Verificar que la sesión siga vigente en cada mensaje recibido
+		if _, activa := shared.Sesiones.Validar(codigoCanonico); !activa {
 			break
 		}
 
 		var m shared.MensajeRelay
 		if err := json.Unmarshal(msg, &m); err != nil {
-			log.Printf("[relay] mensaje inválido de %s: %v", deviceID, err)
 			continue
 		}
 
-		// Asegurar timestamp
+		// El servidor impone identidad y sesión reales (previene spoofing).
+		m.De = deviceID
+		m.SesionID = codigoCanonico
 		m.Timestamp = time.Now().UnixMilli()
 
-		// Serializar mensaje para ruteo
 		msgBytes, err := json.Marshal(m)
 		if err != nil {
-			log.Printf("[relay] error serializando mensaje de %s: %v", deviceID, err)
 			continue
 		}
 
-		// Rutar al destinatario indicado en "para"
 		if m.Para != "" {
-			if !hubGlobal.rutear(codigoSesion, m.Para, msgBytes) {
-				log.Printf("[relay] destinatario %s no encontrado en sesión %s", m.Para, codigoSesion)
-				// Enviar ack de error al remitente
+			if !hubGlobal.rutear(codigoCanonico, m.Para, msgBytes) {
 				ack := shared.MensajeRelay{
 					Tipo:      "ack",
 					De:        "relay",
 					Para:      deviceID,
-					SesionID:  codigoSesion,
+					SesionID:  codigoCanonico,
 					Timestamp: time.Now().UnixMilli(),
 				}
-				ackBytes, _ := json.Marshal(ack)
-				conn.mu.Lock()
-				ws.WriteMessage(websocket.TextMessage, ackBytes)
-				conn.mu.Unlock()
+				if ackBytes, err := json.Marshal(ack); err == nil {
+					_ = conn.escribir(websocket.TextMessage, ackBytes)
+				}
 			}
 		}
 	}
@@ -249,7 +327,7 @@ func NotificarDueno(codigo, tipo string, payload map[string]interface{}) bool {
 		Tipo:      tipo,
 		De:        "buzon_mecanico",
 		Para:      sesion.DuenoDeviceID,
-		SesionID:  codigo,
+		SesionID:  sesion.Codigo,
 		Payload:   payloadBytes,
 		Timestamp: time.Now().UnixMilli(),
 	}
@@ -259,5 +337,5 @@ func NotificarDueno(codigo, tipo string, payload map[string]interface{}) bool {
 		return false
 	}
 
-	return hubGlobal.rutear(codigo, sesion.DuenoDeviceID, msgBytes)
+	return hubGlobal.rutear(sesion.Codigo, sesion.DuenoDeviceID, msgBytes)
 }

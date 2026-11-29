@@ -1,9 +1,11 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../database/database.dart';
 import '../models/plan_mantenimiento.dart';
 import '../models/propuesta_mecanico.dart';
 import 'providers.dart';
+import 'suscripcion_providers.dart';
 
 /// Sesiones de taller activas para un vehículo específico.
 final sesionesActivasProvider =
@@ -21,6 +23,10 @@ final propuestasPendientesProvider =
 /// Sincroniza las propuestas pendientes que hayan quedado en el buzón remoto del servidor.
 final sincronizarPropuestasRemotasProvider =
     FutureProvider.family<int, String>((ref, vehiculoId) async {
+  if (ref.read(sharedPreferencesProvider) != null &&
+      ref.read(authTokenProvider) == null) {
+    return 0;
+  }
   final repo = ref.read(repositoryProvider);
   final api = ref.read(apiClientProvider);
   final sesiones = await repo.getSesionesActivas(vehiculoId);
@@ -31,15 +37,20 @@ final sincronizarPropuestasRemotasProvider =
       final propuestasRemotas = await api.obtenerPropuestasPendientes(s.id);
       if (propuestasRemotas.isNotEmpty) {
         for (final pJson in propuestasRemotas) {
-          final propuesta = PropuestaMecanicoModel.fromJson(
-            pJson,
-            sesionId: s.id,
-            vehiculoId: vehiculoId,
-          );
-          await repo.savePropuestaRecibida(propuesta);
-          nuevas++;
+          try {
+            final propuesta = PropuestaMecanicoModel.fromJson(
+              pJson,
+              sesionId: s.id,
+              vehiculoId: vehiculoId,
+            );
+            await repo.savePropuestaRecibida(propuesta);
+            nuevas++;
+          } catch (e) {
+            // Aísla un payload malformado ("poison pill") para no bloquear el resto.
+            debugPrint('[sesiones] propuesta malformada ignorada en sesión ${s.id}: $e');
+          }
         }
-        // Vaciamos el buzón del servidor para no reimportarlas
+        // Vaciamos el buzón del servidor para no reimportarlas ni quedar encallados en corruptas.
         await api.confirmarPropuestas(s.id);
       }
     } catch (_) {

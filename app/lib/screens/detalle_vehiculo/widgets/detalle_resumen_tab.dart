@@ -511,33 +511,35 @@ class _SeccionIngenieriaSwap extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        IosSectionHeader(
+        const IosSectionHeader(
           title: 'Ingeniería del Swap y Puntos Críticos',
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (altas > 0)
-                _MiniBadge(
-                  color: cm.statusVencido,
-                  label: '$altas riesgo alto',
-                ),
-              if (medias > 0) ...[
-                const SizedBox(width: 6),
-                _MiniBadge(
-                  color: cm.statusProximo,
-                  label: '$medias atención media',
-                ),
-              ],
-              if (recomendaciones > 0) ...[
-                const SizedBox(width: 6),
-                _MiniBadge(
-                  color: cm.accent,
-                  label: '$recomendaciones upgrade',
-                ),
-              ],
-            ],
-          ),
         ),
+        if (altas > 0 || medias > 0 || recomendaciones > 0) ...[
+          Padding(
+            padding: const EdgeInsets.only(left: 4, bottom: 10),
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                if (altas > 0)
+                  _MiniBadge(
+                    color: cm.statusVencido,
+                    label: '$altas riesgo alto',
+                  ),
+                if (medias > 0)
+                  _MiniBadge(
+                    color: cm.statusProximo,
+                    label: '$medias atención media',
+                  ),
+                if (recomendaciones > 0)
+                  _MiniBadge(
+                    color: cm.accent,
+                    label: '$recomendaciones upgrade',
+                  ),
+              ],
+            ),
+          ),
+        ],
         if (alertas.isEmpty)
           IosGroupedCard(
             padding: const EdgeInsets.all(16),
@@ -618,34 +620,45 @@ class _AlertaSwapRow extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Icon(_icono(), size: 15, color: color),
-              const SizedBox(width: 6),
-              Text(
-                alerta.severidad.label,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w700,
-                  color: color,
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              alignment: WrapAlignment.spaceBetween,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(_icono(), size: 15, color: color),
+                    const SizedBox(width: 6),
+                    Text(
+                      alerta.severidad.label,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: color,
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-              const Spacer(),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                decoration: BoxDecoration(
-                  color: cm.secondarySurface.withValues(alpha: 0.7),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  alerta.componenteAfectado,
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: cm.textSecondary,
-                    fontWeight: FontWeight.w600,
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: cm.secondarySurface.withValues(alpha: 0.7),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    alerta.componenteAfectado,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: cm.textSecondary,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
           const SizedBox(height: 6),
           Text(

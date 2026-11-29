@@ -15,8 +15,12 @@ class PropuestaItemModel {
   });
 
   factory PropuestaItemModel.fromJson(Map<String, dynamic> json) {
+    final descRaw = json['descripcion'];
+    final descLimpia = descRaw is String && descRaw.trim().isNotEmpty
+        ? descRaw.trim()
+        : 'Mantenimiento realizado';
     return PropuestaItemModel(
-      itemId: json['itemId'] as String?,
+      itemId: json['itemId'] is String ? json['itemId'] as String : null,
       categoria: CategoriaMantenimiento.values.firstWhere(
         (c) => c.name == json['categoria'],
         orElse: () => CategoriaMantenimiento.inspeccion,
@@ -25,7 +29,7 @@ class PropuestaItemModel {
         (c) => c.name == json['componenteAplica'],
         orElse: () => TipoComponente.otro,
       ),
-      descripcion: (json['descripcion'] as String?)?.trim() ?? 'Mantenimiento realizado',
+      descripcion: descLimpia,
     );
   }
 
@@ -51,11 +55,14 @@ class PropuestaAdjuntoModel {
   });
 
   factory PropuestaAdjuntoModel.fromJson(Map<String, dynamic> json) {
+    final rawBytes = json['bytes'];
+    final parsedBytes =
+        rawBytes is num && rawBytes.isFinite && rawBytes >= 0 ? rawBytes.toInt() : 0;
     return PropuestaAdjuntoModel(
-      id: json['id'] as String? ?? '',
-      nombre: json['nombre'] as String? ?? 'adjunto',
-      mime: json['mime'] as String? ?? 'image/jpeg',
-      bytes: (json['bytes'] as num?)?.toInt() ?? 0,
+      id: json['id'] is String ? json['id'] as String : '',
+      nombre: json['nombre'] is String ? json['nombre'] as String : 'adjunto',
+      mime: json['mime'] is String ? json['mime'] as String : 'image/jpeg',
+      bytes: parsedBytes,
     );
   }
 
@@ -112,45 +119,59 @@ class PropuestaMecanicoModel {
     String? taller;
     String? mecanicoNombre;
     final mecanicoRaw = json['mecanico'];
-    if (mecanicoRaw is Map<String, dynamic>) {
-      taller = mecanicoRaw['taller'] as String?;
-      mecanicoNombre = mecanicoRaw['nombre'] as String?;
+    if (mecanicoRaw is Map) {
+      taller = mecanicoRaw['taller'] is String ? mecanicoRaw['taller'] as String : null;
+      mecanicoNombre =
+          mecanicoRaw['nombre'] is String ? mecanicoRaw['nombre'] as String : null;
     } else if (mecanicoRaw is String) {
       taller = mecanicoRaw;
     }
 
-    final itemsRaw = json['itemsRealizados'] as List? ?? json['items'] as List? ?? [];
+    final rawItemsField = json['itemsRealizados'] ?? json['items'];
+    final itemsRaw = rawItemsField is List ? rawItemsField : const [];
     final items = itemsRaw
-        .map((e) => PropuestaItemModel.fromJson(e as Map<String, dynamic>))
+        .whereType<Map>()
+        .map((e) => PropuestaItemModel.fromJson(Map<String, dynamic>.from(e)))
         .toList();
 
-    final adjuntosRaw = json['adjuntos'] as List? ?? [];
+    final rawAdjuntosField = json['adjuntos'];
+    final adjuntosRaw = rawAdjuntosField is List ? rawAdjuntosField : const [];
     final adjuntos = adjuntosRaw
-        .map((e) => PropuestaAdjuntoModel.fromJson(e as Map<String, dynamic>))
+        .whereType<Map>()
+        .map((e) => PropuestaAdjuntoModel.fromJson(Map<String, dynamic>.from(e)))
         .toList();
 
     DateTime parsedCreadaEn;
     try {
-      parsedCreadaEn = json['creadaEn'] != null
-          ? DateTime.parse(json['creadaEn'] as String)
-          : DateTime.now();
+      final cr = json['creadaEn'];
+      parsedCreadaEn = cr is String ? DateTime.parse(cr) : DateTime.now();
     } catch (_) {
       parsedCreadaEn = DateTime.now();
     }
 
+    final kmRaw = json['kilometraje'];
+    final km = kmRaw is num && kmRaw.isFinite && kmRaw >= 0 && kmRaw <= 5000000
+        ? kmRaw.toInt()
+        : 0;
+    final costoRaw = json['costo'];
+    final double? costo =
+        costoRaw is num && costoRaw.isFinite && costoRaw >= 0 ? costoRaw.toDouble() : null;
+
     return PropuestaMecanicoModel(
-      id: json['id'] as String? ?? DateTime.now().millisecondsSinceEpoch.toString(),
+      id: (json['id'] is String && (json['id'] as String).isNotEmpty)
+          ? json['id'] as String
+          : DateTime.now().millisecondsSinceEpoch.toString(),
       sesionId: sesionId,
       vehiculoId: vehiculoId,
       creadaEn: parsedCreadaEn,
       recibidaEn: recibidaEn ?? DateTime.now(),
       taller: taller,
       mecanicoNombre: mecanicoNombre,
-      kilometraje: (json['kilometraje'] as num?)?.toInt() ?? 0,
-      fecha: json['fecha'] as String? ?? '',
-      costo: (json['costo'] as num?)?.toDouble(),
-      moneda: json['moneda'] as String? ?? 'COP',
-      notas: json['notas'] as String?,
+      kilometraje: km,
+      fecha: json['fecha'] is String ? json['fecha'] as String : '',
+      costo: costo,
+      moneda: json['moneda'] is String ? json['moneda'] as String : 'COP',
+      notas: json['notas'] is String ? json['notas'] as String : null,
       itemsRealizados: items,
       adjuntos: adjuntos,
       estado: estado,

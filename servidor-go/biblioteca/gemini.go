@@ -2,6 +2,7 @@ package biblioteca
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,9 +15,20 @@ import (
 	"time"
 )
 
-// --- Tipos para la API de Gemini (Google AI) ---
+const (
+	maxGeminiSuccessBytes = 2 << 20 // 2 MB
+	maxGeminiErrorBytes   = 4096
+)
 
-// geminiRequest es el cuerpo de una petición a generateContent.
+type geminiHTTPStatusError struct {
+	statusCode int
+	detalle    string
+}
+
+func (e *geminiHTTPStatusError) Error() string {
+	return fmt.Sprintf("Gemini respondió %d: %s", e.statusCode, e.detalle)
+}
+
 type geminiRequest struct {
 	Contents []geminiContent `json:"contents"`
 	Tools    []geminiTool    `json:"tools,omitempty"`
@@ -31,14 +43,10 @@ type geminiPart struct {
 	Text string `json:"text"`
 }
 
-// geminiTool activa el grounding con Google Search — la "búsqueda web"
-// del proyecto. Sin ella, Gemini responde solo desde su conocimiento.
 type geminiTool struct {
 	GoogleSearch map[string]any `json:"google_search,omitempty"`
 }
 
-// geminiResponse es la parte de la respuesta que nos interesa: el texto
-// de cada candidato (el metadata de grounding viaja aparte y se ignora).
 type geminiResponse struct {
 	Candidates []struct {
 		Content struct {
@@ -50,15 +58,13 @@ type geminiResponse struct {
 }
 
 var (
-	ruletaMu       sync.Mutex
-	indiceClave    int
-	geminiBaseURL  string // para testing; si está vacía usa el endpoint oficial de Google
+	ruletaMu    sync.Mutex
+	indiceClave int
+
+	geminiBaseURL  string
 	httpClientMock *http.Client
 )
 
-// geminiApiKeys retorna la lista de API keys configuradas en el entorno.
-// Admite claves numeradas (API_KEY1..API_KEY4, GEMINI_API_KEY1..),
-// una lista separada por comas (GEMINI_API_KEYS) o una clave única (GEMINI_API_KEY).
 func geminiApiKeys() []string {
 	var keys []string
 	for i := 1; i <= 20; i++ {
@@ -107,9 +113,6 @@ func GeminiCantidadClaves() int {
 	return len(geminiApiKeys())
 }
 
-// geminiApiKey retorna la clave activa de Gemini (vacía si no hay ninguna configurada).
-// Mantiene compatibilidad con las comprobaciones "if geminiApiKey() == ''"
-// en investigador, motorizacion y componente.
 func geminiApiKey() string {
 	keys := geminiApiKeys()
 	if len(keys) == 0 {
@@ -120,7 +123,6 @@ func geminiApiKey() string {
 	return keys[indiceClave%len(keys)]
 }
 
-// geminiModelo retorna el modelo a usar; configurable con GEMINI_MODEL.
 func geminiModelo() string {
 	m := os.Getenv("GEMINI_MODEL")
 	if m == "" {
@@ -129,8 +131,7 @@ func geminiModelo() string {
 	return m
 }
 
-// ejecutarLlamadaGemini hace la petición HTTP a la API de Gemini con una clave concreta.
-func ejecutarLlamadaGemini(prompt, apiKey string) (string, error) {
+func ejecutarLlamadaGeminiCtx(ctx context.Context, prompt, apiKey string) (string, error) {
 	reqBody := geminiRequest{
 		Contents: []geminiContent{{
 			Role:  "user",
@@ -151,7 +152,7 @@ func ejecutarLlamadaGemini(prompt, apiKey string) (string, error) {
 			geminiModelo())
 	}
 
-	req, err := http.NewRequest("POST", endpoint, bytes.NewReader(bodyJSON))
+	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(bodyJSON))
 	if err != nil {
 		return "", fmt.Errorf("error creando request: %w", err)
 	}
@@ -170,12 +171,16 @@ func ejecutarLlamadaGemini(prompt, apiKey string) (string, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("Gemini respondió %d: %s", resp.StatusCode, string(body))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxGeminiErrorBytes))
+		return "", &geminiHTTPStatusError{
+			statusCode: resp.StatusCode,
+			detalle:    strings.TrimSpace(string(body)),
+		}
 	}
 
 	var apiResp geminiResponse
-	if err := json.NewDecoder(resp.Body).Decode(&apiResp); err != nil {
+	limited := io.LimitReader(resp.Body, maxGeminiSuccessBytes)
+	if err := json.NewDecoder(limited).Decode(&apiResp); err != nil {
 		return "", fmt.Errorf("error decodeando respuesta: %w", err)
 	}
 
@@ -193,12 +198,11 @@ func ejecutarLlamadaGemini(prompt, apiKey string) (string, error) {
 	return texto, nil
 }
 
-// llamarGemini envía un prompt a la API de Gemini con grounding de Google Search.
-// Implementa un sistema de ruleta (round-robin con failover):
-// Si una API_KEY falla (ej. rate limit 429, cuota agotada o error de red),
-// automáticamente rota a la siguiente clave (API_KEY1 -> API_KEY2 -> ... -> API_KEY4 -> API_KEY1)
-// hasta agotar todas las claves configuradas.
 func llamarGemini(prompt string) (string, error) {
+	return llamarGeminiCtx(context.Background(), prompt)
+}
+
+func llamarGeminiCtx(ctx context.Context, prompt string) (string, error) {
 	keys := geminiApiKeys()
 	if len(keys) == 0 {
 		return "", errors.New("GEMINI_API_KEY no configurada")
@@ -210,25 +214,39 @@ func llamarGemini(prompt string) (string, error) {
 
 	var ultimoErr error
 	for i := 0; i < len(keys); i++ {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+
 		idxActual := (idxInicio + i) % len(keys)
 		clave := keys[idxActual]
 		numClave := idxActual + 1
 
-		log.Printf("[gemini] llamando API con API_KEY%d (%s)...", numClave, enmascararClave(clave))
-		texto, err := ejecutarLlamadaGemini(prompt, clave)
+		log.Printf("[gemini] llamando API con API_KEY#%d...", numClave)
+		texto, err := ejecutarLlamadaGeminiCtx(ctx, prompt, clave)
 		if err == nil {
 			ruletaMu.Lock()
 			indiceClave = idxActual
 			ruletaMu.Unlock()
 			if i > 0 {
-				log.Printf("[gemini] llamada exitosa tras rotar a API_KEY%d (%s)", numClave, enmascararClave(clave))
+				log.Printf("[gemini] llamada exitosa tras rotar a API_KEY#%d", numClave)
 			}
 			return texto, nil
 		}
 
 		ultimoErr = err
-		log.Printf("[gemini] fallo con API_KEY%d (%s): %v — rotando a la siguiente clave",
-			numClave, enmascararClave(clave), err)
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return "", err
+		}
+
+		// No rotar todas las claves si el propio request fue rechazado por formato (400 Bad Request).
+		var httpErr *geminiHTTPStatusError
+		if errors.As(err, &httpErr) && httpErr.statusCode == http.StatusBadRequest {
+			log.Printf("[gemini] rechazo 400 con API_KEY#%d; abortando rotación", numClave)
+			return "", err
+		}
+
+		log.Printf("[gemini] fallo con API_KEY#%d (%v) — rotando", numClave, err)
 
 		ruletaMu.Lock()
 		indiceClave = (idxActual + 1) % len(keys)
@@ -238,16 +256,6 @@ func llamarGemini(prompt string) (string, error) {
 	return "", fmt.Errorf("todas las API keys de Gemini fallaron (%d probadas, último error: %w)", len(keys), ultimoErr)
 }
 
-// extraerJSON toma el texto de una respuesta de IA y extrae el objeto JSON
-// que contenga — por si viene envuelto en markdown (```json ... ```) o con
-// texto adicional alrededor.
-//
-// Dos estrategias, en orden:
-//  1. Bloque de código ```json ... ``` si existe — el caso más común cuando
-//     la IA ignora la instrucción de responder solo JSON.
-//  2. El primer objeto balanceado consciente de strings: una llave suelta
-//     en la prosa posterior ("...intervalos en {km}") no contamina el
-//     corte como con el esquema primer-'{'-a-último-'}'.
 func extraerJSON(texto string) string {
 	texto = strings.TrimSpace(texto)
 

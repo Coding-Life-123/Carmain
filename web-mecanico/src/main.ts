@@ -78,6 +78,13 @@ function inicializarDesdeUrl() {
   const token = params.get('s') || params.get('token');
   const codigo = params.get('c') || params.get('codigo');
 
+  // S-15: el token/código es una credencial bearer — no debe quedar en el
+  // historial del navegador ni ser visible en la barra de dirección.
+  // Se conserva en memoria (state) y se limpia la URL inmediatamente.
+  if (token || codigo) {
+    window.history.replaceState({}, '', window.location.pathname);
+  }
+
   if (token) {
     state.codigoOToken = token;
     cargarSesion(token);
@@ -132,15 +139,32 @@ function formatearTiempoRestante(expiraIso: string): string {
   return `Expira en ${dias}d`;
 }
 
+function esc(val: unknown): string {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function safeClass(val: unknown, allowed: readonly string[], fallback: string): string {
+  const s = String(val ?? '');
+  return allowed.includes(s) ? s : fallback;
+}
+
 function generarUuidV4(): string {
-  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
   }
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-    const r = (Math.random() * 16) | 0;
-    const v = c === 'x' ? r : (r & 0x3) | 0x8;
-    return v.toString(16);
-  });
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 function toggleItemPlan(item: SnapshotItemPlan) {
@@ -302,7 +326,7 @@ function renderError(): string {
         <div style="font-size: 40px; margin-bottom: 12px;">⚠</div>
         <h2 style="font-family: var(--font-heading); font-size: 22px; margin-bottom: 8px;">No se pudo abrir la ficha</h2>
         <p style="color: var(--text-muted); font-size: 14px; margin-bottom: 24px;">
-          ${state.error || 'La sesión no existe o ha expirado.'}
+          ${esc(state.error || 'La sesión no existe o ha expirado.')}
         </p>
 
         <button id="btn-reintentar" class="btn btn-primary" style="margin-right: 8px;">
@@ -365,7 +389,7 @@ function renderFicha(): string {
           <div class="brand-logo">C</div>
           <div>
             <div class="brand-title">CarMain · Taller</div>
-            <div style="font-size: 11px; color: var(--text-muted);">${tiempoRestante}</div>
+            <div style="font-size: 11px; color: var(--text-muted);">${esc(tiempoRestante)}</div>
           </div>
         </div>
         <div class="badge-readonly">
@@ -376,21 +400,21 @@ function renderFicha(): string {
       <!-- Vehículo Header -->
       <div class="card vehiculo-header">
         <div class="vehiculo-nombre">
-          ${v.marca} ${v.modelo} ${v.anio}
+          ${esc(v.marca)} ${esc(v.modelo)} ${esc(v.anio)}
         </div>
-        ${v.trim ? `<div style="font-size: 14px; color: var(--text-muted);">${v.trim}</div>` : ''}
+        ${v.trim ? `<div style="font-size: 14px; color: var(--text-muted);">${esc(v.trim)}</div>` : ''}
 
         <div class="vehiculo-meta">
-          ${v.placa ? `<span class="chip" style="font-weight: 700; border-color: rgba(201,169,110,0.4);">${v.placa}</span>` : ''}
-          <span class="chip">📍 ${formatearKm(v.kilometrajeActual)}</span>
-          <span class="chip">⚙ ${v.drivetrain.toUpperCase()}</span>
+          ${v.placa ? `<span class="chip" style="font-weight: 700; border-color: rgba(201,169,110,0.4);">${esc(v.placa)}</span>` : ''}
+          <span class="chip">📍 ${esc(formatearKm(v.kilometrajeActual))}</span>
+          <span class="chip">⚙ ${esc(v.drivetrain.toUpperCase())}</span>
           <span class="chip">${v.tipoUso === 'severo' ? '🚨 Uso Severo' : '🌱 Uso Normal'}</span>
-          ${v.vin ? `<span class="chip" style="font-size: 11px;">VIN: ${v.vin}</span>` : ''}
+          ${v.vin ? `<span class="chip" style="font-size: 11px;">VIN: ${esc(v.vin)}</span>` : ''}
         </div>
 
         ${v.notasUso ? `
           <div style="margin-top: 8px; font-size: 13px; color: var(--text-muted); background: var(--surface-card); padding: 8px 12px; border-radius: 8px;">
-            💬 <i>${v.notasUso}</i>
+            💬 <i>${esc(v.notasUso)}</i>
           </div>
         ` : ''}
       </div>
@@ -406,27 +430,27 @@ function renderFicha(): string {
           <!-- Motor -->
           <div style="background: var(--surface-card); padding: 12px; border-radius: var(--radius-sm);">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-              <span style="font-weight: 700; font-size: 15px;">Motor: ${v.motor.codigo}</span>
-              ${v.motor.esSwap ? `<span class="chip chip-swap" style="font-size: 11px;">SWAP (Orig: ${v.motor.original || 'OEM'})</span>` : ''}
+              <span style="font-weight: 700; font-size: 15px;">Motor: ${esc(v.motor.codigo)}</span>
+              ${v.motor.esSwap ? `<span class="chip chip-swap" style="font-size: 11px;">SWAP (Orig: ${esc(v.motor.original || 'OEM')})</span>` : ''}
             </div>
             <div class="specs-grid">
-              ${v.motor.cilindrada ? `<div class="spec-cell"><div class="spec-label">Cilindrada</div><div class="spec-value">${v.motor.cilindrada}L ${v.motor.cilindros ? `(${v.motor.cilindros} cyl)` : ''}</div></div>` : ''}
-              ${v.motor.aspiracion ? `<div class="spec-cell"><div class="spec-label">Aspiración</div><div class="spec-value">${v.motor.aspiracion}</div></div>` : ''}
-              ${v.motor.potenciaHp ? `<div class="spec-cell"><div class="spec-label">Potencia</div><div class="spec-value">${v.motor.potenciaHp} HP</div></div>` : ''}
-              ${v.motor.torqueNm ? `<div class="spec-cell"><div class="spec-label">Torque</div><div class="spec-value">${v.motor.torqueNm} Nm</div></div>` : ''}
-              ${v.motor.combustible ? `<div class="spec-cell"><div class="spec-label">Combustible</div><div class="spec-value">${v.motor.combustible}</div></div>` : ''}
+              ${v.motor.cilindrada ? `<div class="spec-cell"><div class="spec-label">Cilindrada</div><div class="spec-value">${esc(v.motor.cilindrada)}L ${v.motor.cilindros ? `(${esc(v.motor.cilindros)} cyl)` : ''}</div></div>` : ''}
+              ${v.motor.aspiracion ? `<div class="spec-cell"><div class="spec-label">Aspiración</div><div class="spec-value">${esc(v.motor.aspiracion)}</div></div>` : ''}
+              ${v.motor.potenciaHp ? `<div class="spec-cell"><div class="spec-label">Potencia</div><div class="spec-value">${esc(v.motor.potenciaHp)} HP</div></div>` : ''}
+              ${v.motor.torqueNm ? `<div class="spec-cell"><div class="spec-label">Torque</div><div class="spec-value">${esc(v.motor.torqueNm)} Nm</div></div>` : ''}
+              ${v.motor.combustible ? `<div class="spec-cell"><div class="spec-label">Combustible</div><div class="spec-value">${esc(v.motor.combustible)}</div></div>` : ''}
             </div>
           </div>
 
           <!-- Transmisión -->
           <div style="background: var(--surface-card); padding: 12px; border-radius: var(--radius-sm);">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-              <span style="font-weight: 700; font-size: 15px;">Transmisión: ${v.transmision.codigo}</span>
-              ${v.transmision.esSwap ? `<span class="chip chip-swap" style="font-size: 11px;">SWAP (Orig: ${v.transmision.original || 'OEM'})</span>` : ''}
+              <span style="font-weight: 700; font-size: 15px;">Transmisión: ${esc(v.transmision.codigo)}</span>
+              ${v.transmision.esSwap ? `<span class="chip chip-swap" style="font-size: 11px;">SWAP (Orig: ${esc(v.transmision.original || 'OEM')})</span>` : ''}
             </div>
             <div class="specs-grid">
-              ${v.transmision.tipo ? `<div class="spec-cell"><div class="spec-label">Tipo</div><div class="spec-value">${v.transmision.tipo}</div></div>` : ''}
-              ${v.transmision.marchas ? `<div class="spec-cell"><div class="spec-label">Marchas</div><div class="spec-value">${v.transmision.marchas} vel</div></div>` : ''}
+              ${v.transmision.tipo ? `<div class="spec-cell"><div class="spec-label">Tipo</div><div class="spec-value">${esc(v.transmision.tipo)}</div></div>` : ''}
+              ${v.transmision.marchas ? `<div class="spec-cell"><div class="spec-label">Marchas</div><div class="spec-value">${esc(v.transmision.marchas)} vel</div></div>` : ''}
             </div>
           </div>
         </div>
@@ -440,11 +464,11 @@ function renderFicha(): string {
             <span class="count-badge proximo">${alertas.length}</span>
           </div>
           ${alertas.map((a) => `
-            <div class="alerta-box ${a.severidad}">
-              <div class="alerta-titulo">${a.titulo}</div>
-              <div class="alerta-desc"><strong>Vector:</strong> ${a.vector} · <strong>Componente:</strong> ${a.componenteAfectado}</div>
-              <div class="alerta-desc" style="margin-top: 4px;">${a.diagnostico}</div>
-              ${a.recomendacionUpgrade ? `<div class="alerta-desc" style="margin-top: 4px; color: var(--primary);"><strong>Recomendación:</strong> ${a.recomendacionUpgrade}</div>` : ''}
+            <div class="alerta-box ${safeClass(a.severidad, ['alta', 'media', 'recomendacion'], 'media')}">
+              <div class="alerta-titulo">${esc(a.titulo)}</div>
+              <div class="alerta-desc"><strong>Vector:</strong> ${esc(a.vector)} · <strong>Componente:</strong> ${esc(a.componenteAfectado)}</div>
+              <div class="alerta-desc" style="margin-top: 4px;">${esc(a.diagnostico)}</div>
+              ${a.recomendacionUpgrade ? `<div class="alerta-desc" style="margin-top: 4px; color: var(--primary);"><strong>Recomendación:</strong> ${esc(a.recomendacionUpgrade)}</div>` : ''}
             </div>
           `).join('')}
         </div>
@@ -520,7 +544,7 @@ function renderTabPlan(
         id="input-busqueda"
         placeholder="Buscar tarea o repuesto..."
         class="search-input"
-        value="${state.busqueda}"
+        value="${esc(state.busqueda)}"
       />
     </div>
 
@@ -532,6 +556,7 @@ function renderTabPlan(
         </div>
       ` : items.map(({ item, estado, intKm, intMeses }) => {
         const seleccionado = state.itemsSeleccionados.has(item.id);
+        const estadoSafe = safeClass(estado, ['vencido', 'proximo', 'ok', 'desconocido'], 'desconocido');
         const kmRestantes = item.ultimaVezKm !== undefined && item.ultimaVezKm !== null
           ? intKm - (state.sesion!.snapshot.vehiculo.kilometrajeActual - item.ultimaVezKm)
           : null;
@@ -551,21 +576,21 @@ function renderTabPlan(
         }
 
         return `
-          <div class="checklist-item ${seleccionado ? 'seleccionado' : ''}" data-item-id="${item.id}">
+          <div class="checklist-item ${seleccionado ? 'seleccionado' : ''}" data-item-id="${esc(item.id)}">
             <div class="checkbox-custom">
               ${seleccionado ? '✔' : ''}
             </div>
             <div style="flex: 1; min-width: 0;">
               <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;">
-                <span class="item-desc">${item.descripcion}</span>
-                <span class="estado-pill estado-${estado}">
+                <span class="item-desc">${esc(item.descripcion)}</span>
+                <span class="estado-pill estado-${estadoSafe}">
                   ${estado === 'vencido' ? '⚠ Vencido' : estado === 'proximo' ? '⏱ Próximo' : estado === 'ok' ? '✔ Al día' : '❔ Sin registro'}
                 </span>
               </div>
               <div class="item-meta" style="margin-top: 4px;">
-                <span>${etiquetaKm}</span>
+                <span>${esc(etiquetaKm)}</span>
                 <span style="font-weight: 600; color: ${estado === 'vencido' ? '#FCA5A5' : estado === 'proximo' ? '#FCD34D' : 'inherit'};">
-                  ${textoDetalle}
+                  ${esc(textoDetalle)}
                 </span>
               </div>
               ${item.esVigilanciaSwap ? `
@@ -588,8 +613,8 @@ function renderTabHistorial(historial: any[]): string {
         <div class="card" style="margin-bottom: 0;">
           <div style="display: flex; justify-content: space-between; align-items: flex-start;">
             <div>
-              <div style="font-weight: 700; font-size: 16px;">${formatearKm(reg.kilometraje)}</div>
-              <div style="font-size: 12px; color: var(--text-muted);">${reg.fecha} ${reg.taller ? `· ${reg.taller}` : ''}</div>
+              <div style="font-weight: 700; font-size: 16px;">${esc(formatearKm(reg.kilometraje))}</div>
+              <div style="font-size: 12px; color: var(--text-muted);">${esc(reg.fecha)} ${reg.taller ? `· ${esc(reg.taller)}` : ''}</div>
             </div>
             <span class="estado-pill estado-ok" style="font-size: 10px;">
               ${reg.nivelVerificacion === 'selladoTaller' ? 'Nivel 3 · Sellado Taller' : 'Nivel 1 · Propietario'}
@@ -599,13 +624,13 @@ function renderTabHistorial(historial: any[]): string {
           <div style="margin-top: 10px; border-top: 1px solid var(--border); padding-top: 8px;">
             <div style="font-size: 12px; font-weight: 600; color: var(--text-muted); margin-bottom: 4px;">Trabajos realizados:</div>
             <ul style="padding-left: 18px; font-size: 13px;">
-              ${reg.items.map((it: any) => `<li>${it.descripcion}</li>`).join('')}
+              ${(Array.isArray(reg.items) ? reg.items : []).map((it: any) => `<li>${esc(it.descripcion)}</li>`).join('')}
             </ul>
           </div>
 
           ${reg.costo ? `
             <div style="margin-top: 8px; font-size: 13px; font-weight: 600; color: var(--primary);">
-              Costo: ${formatearCop(reg.costo)}
+              Costo: ${esc(formatearCop(reg.costo))}
             </div>
           ` : ''}
         </div>
@@ -653,7 +678,7 @@ function renderModalPropuesta(): string {
 
         ${state.propuestaError ? `
           <div class="error-box">
-            ${state.propuestaError}
+            ${esc(state.propuestaError)}
           </div>
         ` : ''}
 
@@ -665,8 +690,8 @@ function renderModalPropuesta(): string {
               type="number"
               id="input-propuesta-km"
               class="form-input"
-              value="${state.kmServicio}"
-              min="${vehiculoKm}"
+              value="${esc(state.kmServicio)}"
+              min="${esc(vehiculoKm)}"
               step="1"
               required
             />
@@ -678,8 +703,8 @@ function renderModalPropuesta(): string {
               type="date"
               id="input-propuesta-fecha"
               class="form-input"
-              value="${state.fechaServicio}"
-              max="${new Date().toISOString().split('T')[0]}"
+              value="${esc(state.fechaServicio)}"
+              max="${esc(new Date().toISOString().split('T')[0])}"
               required
             />
           </div>
@@ -687,7 +712,7 @@ function renderModalPropuesta(): string {
 
         ${esSaltoMayor ? `
           <div class="warn-box" style="margin-bottom: 14px;">
-            ⚠ <strong>Aviso:</strong> El kilometraje ingresado (${formatearKm(kmActualNum)}) es significativamente superior al odómetro previo (${formatearKm(vehiculoKm)}). Verifica el tablero.
+            ⚠ <strong>Aviso:</strong> El kilometraje ingresado (${esc(formatearKm(kmActualNum))}) es significativamente superior al odómetro previo (${esc(formatearKm(vehiculoKm))}). Verifica el tablero.
           </div>
         ` : ''}
 
@@ -728,7 +753,7 @@ function renderModalPropuesta(): string {
                 placeholder="Descripción del trabajo (ej: Cambio de correa accesoria)..."
                 class="form-input"
                 style="margin-bottom: 8px;"
-                value="${state.extraDescripcion}"
+                value="${esc(state.extraDescripcion)}"
               />
               <div style="display: flex; gap: 8px; justify-content: flex-end;">
                 <button id="btn-cancelar-extra" class="btn btn-outline btn-sm" type="button">Cancelar</button>
@@ -746,10 +771,10 @@ function renderModalPropuesta(): string {
               ${itemsArray.map(([id, it]) => `
                 <div style="display: flex; justify-content: space-between; align-items: center; background: var(--surface-card); padding: 8px 12px; border-radius: var(--radius-sm); font-size: 13px; border: 1px solid var(--border);">
                   <div>
-                    <span style="font-weight: 600;">${it.descripcion}</span>
-                    <span style="font-size: 11px; color: var(--text-muted); margin-left: 6px;">[${it.categoria}]</span>
+                    <span style="font-weight: 600;">${esc(it.descripcion)}</span>
+                    <span style="font-size: 11px; color: var(--text-muted); margin-left: 6px;">[${esc(it.categoria)}]</span>
                   </div>
-                  <button class="btn-eliminar-item" data-id="${id}" style="background: none; border: none; color: var(--danger); cursor: pointer; font-size: 15px; padding: 2px 6px;">✕</button>
+                  <button class="btn-eliminar-item" data-id="${esc(id)}" style="background: none; border: none; color: var(--danger); cursor: pointer; font-size: 15px; padding: 2px 6px;">✕</button>
                 </div>
               `).join('')}
             </div>
@@ -765,7 +790,7 @@ function renderModalPropuesta(): string {
               id="input-propuesta-taller"
               placeholder="Ej: AutoMotors Bogotá"
               class="form-input"
-              value="${state.taller}"
+              value="${esc(state.taller)}"
             />
           </div>
 
@@ -776,7 +801,7 @@ function renderModalPropuesta(): string {
               id="input-propuesta-mecanico"
               placeholder="Ej: Juan Pérez"
               class="form-input"
-              value="${state.mecanico}"
+              value="${esc(state.mecanico)}"
             />
           </div>
         </div>
@@ -789,7 +814,7 @@ function renderModalPropuesta(): string {
             id="input-propuesta-costo"
             placeholder="$ 0"
             class="form-input"
-            value="${state.costoTexto}"
+            value="${esc(state.costoTexto)}"
             inputmode="numeric"
           />
         </div>
@@ -801,7 +826,7 @@ function renderModalPropuesta(): string {
             id="input-propuesta-notas"
             class="form-textarea"
             placeholder="Especificaciones de fluidos usados, estado general o recomendaciones para la próxima visita..."
-          >${state.notas}</textarea>
+          >${esc(state.notas)}</textarea>
         </div>
 
         <!-- Acciones -->

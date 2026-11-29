@@ -48,14 +48,21 @@ void main() {
         ultimaVezFecha: DateTime(2026, 1, 1),
       );
 
+      // Fijar "ahora": sin esto el test es una bomba de tiempo — al
+      // acercarse 2026-12 (12 meses de la fecha de registro menos el umbral
+      // de 35 días) el estado por TIEMPO degrada el OK esperado a proximo.
+      final ahora = DateTime(2026, 6, 1);
+
       // A los 45.000 km (recorridos 5.000 de 10.000) -> OK
-      expect(item.estado(45000, TipoUso.normal), EstadoItem.ok);
+      expect(item.estado(45000, TipoUso.normal, ahora: ahora), EstadoItem.ok);
 
       // A los 49.000 km (restan 1.000 km <= umbral 1200 km) -> Próximo
-      expect(item.estado(49000, TipoUso.normal), EstadoItem.proximo);
+      expect(
+          item.estado(49000, TipoUso.normal, ahora: ahora), EstadoItem.proximo);
 
       // A los 50.500 km -> Vencido
-      expect(item.estado(50500, TipoUso.normal), EstadoItem.vencido);
+      expect(item.estado(50500, TipoUso.normal, ahora: ahora),
+          EstadoItem.vencido);
     });
 
     test('ResumenPlan contabiliza desconocidos correctamente', () {

@@ -259,6 +259,7 @@ type SesionRelay struct {
 	Codigo         string     `json:"codigo"`     // código corto / invite (ej: A7F9K2)
 	TokenLargo     string     `json:"tokenLargo"` // token de alta entropía (128 bits)
 	VehiculoID     string     `json:"vehiculoId"`
+	CuentaID       string     `json:"cuentaId,omitempty"`
 	DuenoDeviceID  string     `json:"duenoDeviceId"`
 	MecanicoDevice string     `json:"mecanicoDevice,omitempty"`
 	Activa         bool       `json:"activa"`
@@ -270,12 +271,14 @@ type SesionRelay struct {
 }
 
 // MensajeRelay es un mensaje que rutea el relay entre dispositivos.
-// El payload va cifrado E2EE — el relay no puede leerlo.
+// Nota de seguridad (S-11/S-25): viaja protegido por TLS/WSS en tránsito, pero
+// el payload NO tiene cifrado extremo a extremo (E2EE) client-side implementado;
+// el servidor rutea los bytes en memoria.
 type MensajeRelay struct {
 	Tipo      string `json:"tipo"` // snapshot | registro | revocacion | ack
 	De        string `json:"de"`   // device ID remitente
 	Para      string `json:"para"` // device ID destinatario
 	SesionID  string `json:"sesionId"`
-	Payload   []byte `json:"payload"` // blob cifrado
+	Payload   []byte `json:"payload"` // payload serializado (en tránsito sobre TLS)
 	Timestamp int64  `json:"timestamp"`
 }

@@ -387,7 +387,15 @@ class VehiculoAvatar extends StatelessWidget {
     final logoUrl =
         'https://raw.githubusercontent.com/filippofilip95/car-logos-dataset/master/logos/thumb/$slug.png';
 
-    final bg = backgroundColor ?? cm.secondarySurface.withValues(alpha: 0.7);
+    // Los PNG de marcas (Toyota, KIA, Ford, etc.) traen tintas oscuras
+    // pensadas para fondo claro: usar siempre un badge claro suave incluso en
+    // modo oscuro evita que el logo se pierda sobre tarjetas negras/carbón.
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bg = backgroundColor ??
+        (isDark ? const Color(0xFFF2F2F7) : const Color(0xFFF7F8FB));
+    final fgFallback =
+        bg.computeLuminance() > 0.5 ? const Color(0xFF1C1C1E) : Colors.white;
+    final paddingLogo = (w < h ? w : h) * 0.12;
 
     return Container(
       width: w,
@@ -396,34 +404,43 @@ class VehiculoAvatar extends StatelessWidget {
         color: bg,
         borderRadius: BorderRadius.circular(borderRadius),
         border: Border.all(
-          color: cm.hairline,
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.14)
+              : cm.hairline,
           width: 0.6,
         ),
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(borderRadius - 0.6),
-        child: slug.isEmpty
-            ? _FallbackMarca(marca: marca, color: cm.textPrimary, size: h * 0.42)
-            : CachedNetworkImage(
-                imageUrl: logoUrl,
-                fit: BoxFit.contain,
-                width: w,
-                height: h,
-                memCacheWidth: cacheW,
-                memCacheHeight: cacheH,
-                httpHeaders: const {'Accept': 'image/png,image/*'},
-                fadeInDuration: const Duration(milliseconds: 180),
-                errorWidget: (_, _, _) => _FallbackMarca(
+        child: Padding(
+          padding: EdgeInsets.all(paddingLogo),
+          child: slug.isEmpty
+              ? _FallbackMarca(
                   marca: marca,
-                  color: cm.textPrimary,
+                  color: fgFallback,
                   size: h * 0.42,
+                )
+              : CachedNetworkImage(
+                  imageUrl: logoUrl,
+                  fit: BoxFit.contain,
+                  width: w,
+                  height: h,
+                  memCacheWidth: cacheW,
+                  memCacheHeight: cacheH,
+                  httpHeaders: const {'Accept': 'image/png,image/*'},
+                  fadeInDuration: const Duration(milliseconds: 180),
+                  errorWidget: (_, _, _) => _FallbackMarca(
+                    marca: marca,
+                    color: fgFallback,
+                    size: h * 0.42,
+                  ),
+                  placeholder: (_, _) => _FallbackMarca(
+                    marca: marca,
+                    color: fgFallback.withValues(alpha: 0.45),
+                    size: h * 0.42,
+                  ),
                 ),
-                placeholder: (_, _) => _FallbackMarca(
-                  marca: marca,
-                  color: cm.textTertiary,
-                  size: h * 0.42,
-                ),
-              ),
+        ),
       ),
     );
   }

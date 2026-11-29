@@ -9,18 +9,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/carmain/servidor-go/cuentas"
 	"github.com/carmain/servidor-go/seguridad"
 	"github.com/gin-gonic/gin"
 )
 
-// Tests de integración del cableado completo (nuevoRouter): health
-// público, auth en el resto, caps y rate limit a través del router.
-// Con GEMINI_API_KEY vacía los handlers responden offline (planes
-// fallback, listas vacías) — ningún test toca la red.
-
 const paramsPlan = "/api/plan?marca=Renault&modelo=Megane&anio=2012&drivetrain=FWD&motorCodigo=K4J&transCodigo=JR5"
 
 func pedirJSON(r *gin.Engine, metodo, ruta, apiKey, body string) *httptest.ResponseRecorder {
+	return pedirConBearer(r, metodo, ruta, apiKey, "", body)
+}
+
+func pedirConBearer(r *gin.Engine, metodo, ruta, apiKey, bearer, body string) *httptest.ResponseRecorder {
 	var req *http.Request
 	if body != "" {
 		req = httptest.NewRequest(metodo, ruta, bytes.NewBufferString(body))
@@ -31,9 +31,28 @@ func pedirJSON(r *gin.Engine, metodo, ruta, apiKey, body string) *httptest.Respo
 	if apiKey != "" {
 		req.Header.Set("X-Api-Key", apiKey)
 	}
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	return w
+}
+
+func registrarYToken(t *testing.T, r *gin.Engine, apiKey, email string) string {
+	t.Helper()
+	body := `{"email":"` + email + `","password":"password123","nombre":"Tester"}`
+	w := pedirJSON(r, http.MethodPost, "/api/auth/registro", apiKey, body)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("registro %s falló (%d): %s", email, w.Code, w.Body.String())
+	}
+	var res struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil || res.Token == "" {
+		t.Fatalf("token inválido en registro: %s", w.Body.String())
+	}
+	return res.Token
 }
 
 func TestHealthPublicoSinKey(t *testing.T) {
@@ -47,10 +66,14 @@ func TestHealthPublicoSinKey(t *testing.T) {
 	if !strings.Contains(w.Body.String(), `"ok"`) {
 		t.Errorf("health debe devolver status ok, got %s", w.Body.String())
 	}
+	if w.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Errorf("cabecera X-Content-Type-Options ausente")
+	}
 }
 
 func TestEndpointsProtegidosSinKey401(t *testing.T) {
 	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv("ENABLE_RELAY", "")
 	r := nuevoRouter("secreta", seguridad.NewRateLimiter(60, time.Minute))
 
 	rutas := []struct{ metodo, ruta string }{
@@ -58,7 +81,6 @@ func TestEndpointsProtegidosSinKey401(t *testing.T) {
 		{http.MethodGet, "/api/motorizacion?marca=A&modelo=B&anio=2000"},
 		{http.MethodGet, "/api/componente?tipo=motor&codigo=K4J"},
 		{http.MethodPost, "/api/sesion"},
-		{http.MethodGet, "/relay?sesion=x"},
 	}
 	for _, ruta := range rutas {
 		w := pedirJSON(r, ruta.metodo, ruta.ruta, "", "")
@@ -70,54 +92,91 @@ func TestEndpointsProtegidosSinKey401(t *testing.T) {
 				ruta.ruta, w.Body.String())
 		}
 	}
-}
 
-func TestPlanConKeyCorrecta(t *testing.T) {
-	t.Setenv("GEMINI_API_KEY", "")
-	r := nuevoRouter("secreta", seguridad.NewRateLimiter(60, time.Minute))
+	// P0-7 / S-24: /relay desactivado por defecto -> 404.
+	if w := pedirJSON(r, http.MethodGet, "/relay?sesion=x", "secreta", ""); w.Code != http.StatusNotFound {
+		t.Errorf("/relay desactivado por defecto esperado 404, got %d", w.Code)
+	}
 
-	w := pedirJSON(r, http.MethodGet, paramsPlan, "secreta", "")
-	if w.Code != http.StatusOK {
-		t.Fatalf("plan con key correcta esperado 200, got %d: %s",
-			w.Code, w.Body.String())
+	// Con ENABLE_RELAY=true requiere API key y sesión de cuenta (401).
+	t.Setenv("ENABLE_RELAY", "true")
+	rRelay := nuevoRouter("secreta", seguridad.NewRateLimiter(60, time.Minute))
+	if w := pedirJSON(rRelay, http.MethodGet, "/relay?sesion=x", "", ""); w.Code != http.StatusUnauthorized {
+		t.Errorf("/relay habilitado sin key esperado 401, got %d", w.Code)
 	}
 }
 
-func TestSinAPIKeyTodoFunciona(t *testing.T) {
-	// Regresión de compatibilidad LAN: sin API_KEY, todo como siempre.
+func TestEndpointsIASesionExigenCuenta401(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "")
+	r := nuevoRouter("secreta", seguridad.NewRateLimiter(60, time.Minute))
+
+	// Con API_KEY válida pero SIN Bearer token deben exigir cuenta (AUTH_REQUIRED).
+	for _, ruta := range []struct{ metodo, ruta, body string }{
+		{http.MethodGet, paramsPlan, ""},
+		{http.MethodGet, "/api/motorizacion?marca=Toyota&modelo=Corolla&anio=2020", ""},
+		{http.MethodGet, "/api/componente?tipo=motor&codigo=2ZR", ""},
+		{http.MethodPost, "/api/sesion", `{"vehiculoId":"v-1"}`},
+	} {
+		w := pedirJSON(r, ruta.metodo, ruta.ruta, "secreta", ruta.body)
+		if w.Code != http.StatusUnauthorized {
+			t.Errorf("%s sin Bearer esperado 401, got %d: %s", ruta.ruta, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestPlanConKeyYCuentaCorrecta(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "")
+	r := nuevoRouter("secreta", seguridad.NewRateLimiter(60, time.Minute))
+	tok := registrarYToken(t, r, "secreta", "plan@carmain.test")
+
+	w := pedirConBearer(r, http.MethodGet, paramsPlan, "secreta", tok, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("plan esperado 200, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestSinAPIKeyConCuentaFunciona(t *testing.T) {
 	t.Setenv("GEMINI_API_KEY", "")
 	r := nuevoRouter("", seguridad.NewRateLimiter(60, time.Minute))
+	tok := registrarYToken(t, r, "", "lan@carmain.test")
 
-	if w := pedirJSON(r, http.MethodGet, paramsPlan, "", ""); w.Code != http.StatusOK {
-		t.Errorf("sin API_KEY el plan debe responder 200, got %d", w.Code)
+	if w := pedirConBearer(r, http.MethodGet, paramsPlan, "", tok, ""); w.Code != http.StatusOK {
+		t.Errorf("plan debe responder 200, got %d", w.Code)
 	}
-	if w := pedirJSON(r, http.MethodGet, "/api/motorizacion?marca=A&modelo=B&anio=2000", "", ""); w.Code != http.StatusOK {
-		t.Errorf("sin API_KEY motorizacion debe responder 200, got %d", w.Code)
+	if w := pedirConBearer(r, http.MethodGet, "/api/motorizacion?marca=A&modelo=B&anio=2000", "", tok, ""); w.Code != http.StatusOK {
+		t.Errorf("motorizacion debe responder 200, got %d", w.Code)
 	}
 }
 
-func TestCapsATravesDelRouter(t *testing.T) {
+func TestCapsYValidacionesATravesDelRouter(t *testing.T) {
 	t.Setenv("GEMINI_API_KEY", "")
 	r := nuevoRouter("secreta", seguridad.NewRateLimiter(60, time.Minute))
+	tok := registrarYToken(t, r, "secreta", "caps@carmain.test")
 
 	ruta := "/api/motorizacion?marca=" + strings.Repeat("a", 65) + "&modelo=B&anio=2000"
-	if w := pedirJSON(r, http.MethodGet, ruta, "secreta", ""); w.Code != http.StatusBadRequest {
+	if w := pedirConBearer(r, http.MethodGet, ruta, "secreta", tok, ""); w.Code != http.StatusBadRequest {
 		t.Errorf("marca de 65 chars esperado 400, got %d", w.Code)
+	}
+	if w := pedirConBearer(r, http.MethodGet, "/api/plan?marca=A&modelo=B&anio=1800&drivetrain=FWD&motorCodigo=X&transCodigo=Y", "secreta", tok, ""); w.Code != http.StatusBadRequest {
+		t.Errorf("anio fuera de rango esperado 400, got %d", w.Code)
+	}
+	if w := pedirConBearer(r, http.MethodGet, "/api/plan?marca=A&modelo=B&anio=2020&drivetrain=INJECT&motorCodigo=X&transCodigo=Y", "secreta", tok, ""); w.Code != http.StatusBadRequest {
+		t.Errorf("drivetrain inválido esperado 400, got %d", w.Code)
 	}
 }
 
 func TestSesionVehiculoIdLargo400(t *testing.T) {
 	t.Setenv("GEMINI_API_KEY", "")
 	r := nuevoRouter("secreta", seguridad.NewRateLimiter(60, time.Minute))
+	tok := registrarYToken(t, r, "secreta", "seslen@carmain.test")
 
 	body := `{"vehiculoId":"` + strings.Repeat("v", 65) + `","duracionSegundos":600}`
-	if w := pedirJSON(r, http.MethodPost, "/api/sesion", "secreta", body); w.Code != http.StatusBadRequest {
+	if w := pedirConBearer(r, http.MethodPost, "/api/sesion", "secreta", tok, body); w.Code != http.StatusBadRequest {
 		t.Errorf("vehiculoId de 65 chars esperado 400, got %d", w.Code)
 	}
 
-	// Con 64 exactos pasa (el handler responde 201 Created).
 	body = `{"vehiculoId":"` + strings.Repeat("v", 64) + `","duracionSegundos":600}`
-	if w := pedirJSON(r, http.MethodPost, "/api/sesion", "secreta", body); w.Code != http.StatusCreated {
+	if w := pedirConBearer(r, http.MethodPost, "/api/sesion", "secreta", tok, body); w.Code != http.StatusCreated {
 		t.Errorf("vehiculoId de 64 chars debe pasar, got %d: %s", w.Code, w.Body.String())
 	}
 }
@@ -126,13 +185,14 @@ func TestRateLimitATravesDelRouter(t *testing.T) {
 	t.Setenv("GEMINI_API_KEY", "")
 	rl := seguridad.NewRateLimiter(3, time.Minute)
 	r := nuevoRouter("secreta", rl)
+	tok := registrarYToken(t, r, "secreta", "rl@carmain.test")
 
 	for i := 1; i <= 3; i++ {
-		if w := pedirJSON(r, http.MethodGet, paramsPlan, "secreta", ""); w.Code != http.StatusOK {
+		if w := pedirConBearer(r, http.MethodGet, paramsPlan, "secreta", tok, ""); w.Code != http.StatusOK {
 			t.Fatalf("petición %d dentro del límite esperada 200, got %d", i, w.Code)
 		}
 	}
-	w := pedirJSON(r, http.MethodGet, paramsPlan, "secreta", "")
+	w := pedirConBearer(r, http.MethodGet, paramsPlan, "secreta", tok, "")
 	if w.Code != http.StatusTooManyRequests {
 		t.Errorf("petición 4 esperada 429, got %d", w.Code)
 	}
@@ -140,19 +200,20 @@ func TestRateLimitATravesDelRouter(t *testing.T) {
 		t.Error("el 429 debe traer Retry-After")
 	}
 
-	// El health NO está rate-limited.
 	if w := pedirJSON(r, http.MethodGet, "/api/health", "", ""); w.Code != http.StatusOK {
 		t.Errorf("health debe seguir disponible tras agotar el límite, got %d", w.Code)
 	}
 }
 
-func TestSesionStoreAndForwardBuzon(t *testing.T) {
+func TestSesionStoreAndForwardYProteccionIDOR(t *testing.T) {
 	t.Setenv("GEMINI_API_KEY", "")
 	r := nuevoRouter("secreta", seguridad.NewRateLimiter(60, time.Minute))
+	tokDueno := registrarYToken(t, r, "secreta", "dueno@carmain.test")
+	tokAtacante := registrarYToken(t, r, "secreta", "atacante@carmain.test")
 
-	// 1. Dueño crea sesión con snapshot del vehículo y API key
+	// 1. Dueño crea sesión con snapshot del vehículo
 	reqCrear := `{"vehiculoId":"veh-123","duracionSegundos":3600,"snapshot":{"marca":"Honda","modelo":"Civic","swaps":true}}`
-	wCrear := pedirJSON(r, http.MethodPost, "/api/sesion", "secreta", reqCrear)
+	wCrear := pedirConBearer(r, http.MethodPost, "/api/sesion", "secreta", tokDueno, reqCrear)
 	if wCrear.Code != http.StatusCreated {
 		t.Fatalf("crear sesión esperado 201, got %d: %s", wCrear.Code, wCrear.Body.String())
 	}
@@ -165,7 +226,7 @@ func TestSesionStoreAndForwardBuzon(t *testing.T) {
 	}
 	codigo := resCrear.Codigo
 
-	// 2. Mecánico consulta snapshot público SIN API key
+	// 2. Mecánico consulta snapshot público SIN API key y SIN que filtre tokenLargo
 	wGetPublico := pedirJSON(r, http.MethodGet, "/api/sesion/"+codigo, "", "")
 	if wGetPublico.Code != http.StatusOK {
 		t.Fatalf("mecanico obtener snapshot esperado 200, got %d: %s", wGetPublico.Code, wGetPublico.Body.String())
@@ -173,22 +234,46 @@ func TestSesionStoreAndForwardBuzon(t *testing.T) {
 	if !strings.Contains(wGetPublico.Body.String(), `"Honda"`) {
 		t.Errorf("snapshot debe contener datos del auto: %s", wGetPublico.Body.String())
 	}
+	if strings.Contains(wGetPublico.Body.String(), "tokenLargo") {
+		t.Errorf("GET público no debe exponer tokenLargo: %s", wGetPublico.Body.String())
+	}
 
-	// 3. Mecánico envía propuesta de mantenimiento SIN API key
-	reqPropuesta := `{"mecanico":"Juan Perez","kilometraje":120000,"items":[{"itemId":"aceite_motor","estado":"realizado"}]}`
+	// 3. Propuesta malformada (poison pill) debe ser rechazada con 400
+	wMala := pedirJSON(r, http.MethodPost, "/api/sesion/"+codigo+"/propuesta", "", `{"id":123,"campoExtra":true}`)
+	if wMala.Code != http.StatusBadRequest {
+		t.Errorf("propuesta malformada esperada 400, got %d: %s", wMala.Code, wMala.Body.String())
+	}
+
+	// 4. Mecánico envía propuesta válida PropuestaV1 SIN API key
+	reqPropuesta := `{
+		"schema": 1,
+		"id": "prop-uuid-1",
+		"mecanico": {"nombre": "Juan Perez", "taller": "Taller Norte"},
+		"kilometraje": 120000,
+		"fecha": "2026-11-29",
+		"costo": 180000,
+		"itemsRealizados": [
+			{"itemId": "aceite-motor", "categoria": "motor", "componenteAplica": "motor", "descripcion": "Cambio de aceite"}
+		]
+	}`
 	wPropuesta := pedirJSON(r, http.MethodPost, "/api/sesion/"+codigo+"/propuesta", "", reqPropuesta)
 	if wPropuesta.Code != http.StatusCreated {
 		t.Fatalf("mecanico enviar propuesta esperado 201, got %d: %s", wPropuesta.Code, wPropuesta.Body.String())
 	}
 
-	// 4. Dueño consulta propuestas sin API key: debe rebotar con 401
-	wPropuestasSinKey := pedirJSON(r, http.MethodGet, "/api/sesion/"+codigo+"/propuestas", "", "")
-	if wPropuestasSinKey.Code != http.StatusUnauthorized {
-		t.Errorf("obtener propuestas sin API key debe ser 401, got %d", wPropuestasSinKey.Code)
+	// 5. Atacante (otra cuenta con API key válida) NO puede leer, confirmar ni revocar la sesión (IDOR -> 403)
+	if w := pedirConBearer(r, http.MethodGet, "/api/sesion/"+codigo+"/propuestas", "secreta", tokAtacante, ""); w.Code != http.StatusForbidden {
+		t.Errorf("IDOR leer propuestas esperado 403, got %d", w.Code)
+	}
+	if w := pedirConBearer(r, http.MethodPost, "/api/sesion/"+codigo+"/confirmar", "secreta", tokAtacante, ""); w.Code != http.StatusForbidden {
+		t.Errorf("IDOR confirmar propuestas esperado 403, got %d", w.Code)
+	}
+	if w := pedirConBearer(r, http.MethodDelete, "/api/sesion/"+codigo, "secreta", tokAtacante, ""); w.Code != http.StatusForbidden {
+		t.Errorf("IDOR revocar sesion esperado 403, got %d", w.Code)
 	}
 
-	// 5. Dueño consulta propuestas con API key: debe ver la propuesta
-	wPropuestas := pedirJSON(r, http.MethodGet, "/api/sesion/"+codigo+"/propuestas", "secreta", "")
+	// 6. Dueño consulta propuestas: debe verla
+	wPropuestas := pedirConBearer(r, http.MethodGet, "/api/sesion/"+codigo+"/propuestas", "secreta", tokDueno, "")
 	if wPropuestas.Code != http.StatusOK {
 		t.Fatalf("dueño obtener propuestas esperado 200, got %d: %s", wPropuestas.Code, wPropuestas.Body.String())
 	}
@@ -196,14 +281,13 @@ func TestSesionStoreAndForwardBuzon(t *testing.T) {
 		t.Errorf("propuestas debe contener al mecánico, got %s", wPropuestas.Body.String())
 	}
 
-	// 6. Dueño confirma propuestas: limpia el buzón
-	wConfirmar := pedirJSON(r, http.MethodPost, "/api/sesion/"+codigo+"/confirmar", "secreta", "")
+	// 7. Dueño confirma propuestas: limpia el buzón
+	wConfirmar := pedirConBearer(r, http.MethodPost, "/api/sesion/"+codigo+"/confirmar", "secreta", tokDueno, "")
 	if wConfirmar.Code != http.StatusOK {
 		t.Fatalf("confirmar propuestas esperado 200, got %d: %s", wConfirmar.Code, wConfirmar.Body.String())
 	}
 
-	// 7. Consulta subsecuente debe tener 0 propuestas pendientes
-	wPropuestasVacio := pedirJSON(r, http.MethodGet, "/api/sesion/"+codigo+"/propuestas", "secreta", "")
+	wPropuestasVacio := pedirConBearer(r, http.MethodGet, "/api/sesion/"+codigo+"/propuestas", "secreta", tokDueno, "")
 	if wPropuestasVacio.Code != http.StatusOK {
 		t.Fatalf("obtener propuestas tras confirmar esperado 200, got %d", wPropuestasVacio.Code)
 	}
@@ -211,18 +295,62 @@ func TestSesionStoreAndForwardBuzon(t *testing.T) {
 		t.Errorf("el buzón debería estar vacío tras confirmar: %s", wPropuestasVacio.Body.String())
 	}
 
-	// 8. Código inexistente devuelve 404
 	wInvalido := pedirJSON(r, http.MethodGet, "/api/sesion/CODIGO_NO_EXISTE", "", "")
 	if wInvalido.Code != http.StatusNotFound {
 		t.Errorf("código inexistente esperado 404, got %d", wInvalido.Code)
 	}
 }
 
-func TestRutaWebMecanicoPublica(t *testing.T) {
+// TestSesionPublicaBloqueoAntiFuerzaBruta (S-21): tras 10 códigos inválidos
+// consecutivos desde la misma IP, el endpoint público responde 429 aunque el
+// siguiente código sea correcto — la IP queda bloqueada temporalmente.
+func TestSesionPublicaBloqueoAntiFuerzaBruta(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "")
+	r := nuevoRouter("secreta", seguridad.NewRateLimiter(1000, time.Minute))
+	tokDueno := registrarYToken(t, r, "secreta", "dueno-bf@carmain.test")
+
+	// Crear una sesión real cuyo código quedará inaccesible tras el bloqueo.
+	wCrear := pedirConBearer(r, http.MethodPost, "/api/sesion", "secreta", tokDueno,
+		`{"vehiculoId":"veh-bf","duracionSegundos":3600,"snapshot":{"marca":"Mazda"}}`)
+	if wCrear.Code != http.StatusCreated {
+		t.Fatalf("crear sesión esperado 201, got %d: %s", wCrear.Code, wCrear.Body.String())
+	}
+	var res struct {
+		Codigo string `json:"codigo"`
+	}
+	if err := json.Unmarshal(wCrear.Body.Bytes(), &res); err != nil || res.Codigo == "" {
+		t.Fatalf("código de sesión inválido: %s", wCrear.Body.String())
+	}
+
+	// 10 códigos inválidos consecutivos desde la misma IP (127.0.0.1 en
+	// httptest): todos 404, cada uno cuenta un fallo.
+	for i := 0; i < 10; i++ {
+		w := pedirJSON(r, http.MethodGet, "/api/sesion/AAAAAA", "", "")
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("intento %d esperado 404, got %d: %s", i+1, w.Code, w.Body.String())
+		}
+	}
+
+	// El 11º intento — incluso con el código CORRECTO — cae en el bloqueo.
+	wBloqueado := pedirJSON(r, http.MethodGet, "/api/sesion/"+res.Codigo, "", "")
+	if wBloqueado.Code != http.StatusTooManyRequests {
+		t.Fatalf("tras 10 fallos esperado 429, got %d: %s", wBloqueado.Code, wBloqueado.Body.String())
+	}
+	if wBloqueado.Header().Get("Retry-After") == "" {
+		t.Error("la respuesta 429 debe incluir header Retry-After")
+	}
+
+	// El bloqueo también aplica al depósito de propuestas.
+	wPropBloq := pedirJSON(r, http.MethodPost, "/api/sesion/"+res.Codigo+"/propuesta", "", `{}`)
+	if wPropBloq.Code != http.StatusTooManyRequests {
+		t.Fatalf("propuesta tras bloqueo esperado 429, got %d", wPropBloq.Code)
+	}
+}
+
+func TestRutaWebMecanicoPublicaConCSP(t *testing.T) {
 	t.Setenv("GEMINI_API_KEY", "")
 	r := nuevoRouter("secreta", seguridad.NewRateLimiter(60, time.Minute))
 
-	// /m debe responder 200 sin API key
 	w := pedirJSON(r, http.MethodGet, "/m", "", "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("/m esperado status 200, got %d", w.Code)
@@ -230,10 +358,95 @@ func TestRutaWebMecanicoPublica(t *testing.T) {
 	if !strings.Contains(w.Body.String(), "<title>CarMain · Ficha de Taller</title>") {
 		t.Errorf("html de /m no contiene título esperado")
 	}
+	if !strings.Contains(w.Header().Get("Content-Security-Policy"), "script-src 'self'") {
+		t.Errorf("CSP esperada en /m, got %q", w.Header().Get("Content-Security-Policy"))
+	}
 
-	// Ruta con parámetro ?s=token también debe responder 200
 	wToken := pedirJSON(r, http.MethodGet, "/m?s=1234567890abcdef", "", "")
 	if wToken.Code != http.StatusOK {
 		t.Fatalf("/m?s=... esperado status 200, got %d", wToken.Code)
+	}
+}
+
+func TestCuentasYTopesEnRouter(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "")
+	store, err := cuentas.NewStore("")
+	if err != nil {
+		t.Fatalf("NewStore error: %v", err)
+	}
+	if _, err := store.AsegurarCuentaSemilla("plus@carmain.test", "secret123", "Plus", cuentas.PlanPlus, cuentas.CicloAnual); err != nil {
+		t.Fatalf("seed plus error: %v", err)
+	}
+
+	r := nuevoRouterConCuentas("secreta", seguridad.NewRateLimiter(60, time.Minute), store)
+
+	// 1. Registrar cuenta Gratis nueva vía HTTP
+	tokGratis := registrarYToken(t, r, "secreta", "gratis@carmain.test")
+
+	// 2. Vehículo 1 permitido, vehículo 2 bloqueado (403 QUOTA_EXCEEDED)
+	wV1 := pedirConBearer(r, http.MethodPost, "/api/cuenta/vehiculos", "secreta", tokGratis, `{"vehiculoId":"car-1"}`)
+	if wV1.Code != http.StatusOK {
+		t.Fatalf("primer vehiculo esperado 200, got %d: %s", wV1.Code, wV1.Body.String())
+	}
+	wV2 := pedirConBearer(r, http.MethodPost, "/api/cuenta/vehiculos", "secreta", tokGratis, `{"vehiculoId":"car-2"}`)
+	if wV2.Code != http.StatusForbidden {
+		t.Fatalf("segundo vehiculo en Gratis esperado 403, got %d: %s", wV2.Code, wV2.Body.String())
+	}
+	if !strings.Contains(wV2.Body.String(), "QUOTA_EXCEEDED") {
+		t.Errorf("esperaba code QUOTA_EXCEEDED, got %s", wV2.Body.String())
+	}
+
+	// 3. Tope de 1 sesión activa de taller en Gratis
+	wS1 := pedirConBearer(r, http.MethodPost, "/api/sesion", "secreta", tokGratis, `{"vehiculoId":"car-1","duracionSegundos":3600}`)
+	if wS1.Code != http.StatusCreated {
+		t.Fatalf("primera sesión en Gratis esperada 201, got %d: %s", wS1.Code, wS1.Body.String())
+	}
+	wS2 := pedirConBearer(r, http.MethodPost, "/api/sesion", "secreta", tokGratis, `{"vehiculoId":"car-1","duracionSegundos":3600}`)
+	if wS2.Code != http.StatusForbidden {
+		t.Fatalf("segunda sesión activa en Gratis esperada 403, got %d: %s", wS2.Code, wS2.Body.String())
+	}
+
+	// Liberar vehículo en Gratis revoca la sesión activa de ese vehículo
+	wLib := pedirConBearer(r, http.MethodDelete, "/api/cuenta/vehiculos/car-1", "secreta", tokGratis, "")
+	if wLib.Code != http.StatusOK {
+		t.Fatalf("liberar vehículo esperado 200, got %d: %s", wLib.Code, wLib.Body.String())
+	}
+
+	// 4. Login cuenta Plus y verificar sin topes
+	wLogin := pedirJSON(r, http.MethodPost, "/api/auth/login", "secreta", `{"email":"plus@carmain.test","password":"secret123"}`)
+	if wLogin.Code != http.StatusOK {
+		t.Fatalf("login plus esperado 200, got %d: %s", wLogin.Code, wLogin.Body.String())
+	}
+	var respPlus struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(wLogin.Body.Bytes(), &respPlus)
+
+	for _, id := range []string{"p-1", "p-2", "p-3"} {
+		w := pedirConBearer(r, http.MethodPost, "/api/cuenta/vehiculos", "secreta", respPlus.Token, `{"vehiculoId":"`+id+`"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("plus vehiculo %s esperado 200, got %d: %s", id, w.Code, w.Body.String())
+		}
+	}
+	for i := 0; i < 2; i++ {
+		w := pedirConBearer(r, http.MethodPost, "/api/sesion", "secreta", respPlus.Token, `{"vehiculoId":"p-1","duracionSegundos":3600}`)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("plus sesion %d esperada 201, got %d: %s", i, w.Code, w.Body.String())
+		}
+	}
+
+	// 5. S-26: duración > 7 días debe rechazarse con 400
+	wDurExcesiva := pedirConBearer(r, http.MethodPost, "/api/sesion", "secreta", respPlus.Token, `{"vehiculoId":"p-1","duracionSegundos":9999999}`)
+	if wDurExcesiva.Code != http.StatusBadRequest {
+		t.Errorf("duracion > 7 dias esperada 400, got %d: %s", wDurExcesiva.Code, wDurExcesiva.Body.String())
+	}
+
+	// 6. S-29: DELETE /api/cuenta/sesiones revoca tokens Bearer y sesiones activas
+	wRevGlobal := pedirConBearer(r, http.MethodDelete, "/api/cuenta/sesiones", "secreta", respPlus.Token, "")
+	if wRevGlobal.Code != http.StatusOK {
+		t.Fatalf("revocacion global esperada 200, got %d: %s", wRevGlobal.Code, wRevGlobal.Body.String())
+	}
+	if wPostRev := pedirConBearer(r, http.MethodGet, "/api/cuenta", "secreta", respPlus.Token, ""); wPostRev.Code != http.StatusUnauthorized {
+		t.Errorf("token tras revocacion global esperado 401, got %d", wPostRev.Code)
 	}
 }

@@ -7,8 +7,13 @@ import 'package:flutter/foundation.dart';
 /// Cliente del relay server (WebSocket).
 ///
 /// Se conecta al backend Go por WebSocket para rutar mensajes entre
-/// el dispositivo del dueño y el del mecánico. Los payloads van
-/// cifrados E2EE — el relay solo los rutea, no puede leerlos.
+/// el dispositivo del dueño y el del mecánico.
+///
+/// ⚠️ Trust model real (S-25 de la auditoría): los payloads viajan en
+/// claro (JSON/base64) protegidos SOLO por TLS del transporte — el
+/// servidor puede leerlos todo. NO hay cifrado extremo a extremo. Si se
+/// necesita E2EE real, implementarlo antes de enviar datos sensibles
+/// por este canal.
 class RelayClient {
   WebSocket? _socket;
   StreamSubscription? _subscription;
@@ -85,7 +90,8 @@ class RelayMessage {
   final String de; // device ID remitente
   final String para; // device ID destinatario
   final String sesionId;
-  final List<int> payload; // blob cifrado E2EE
+  // Payload en claro (sin E2EE): confidencialidad = TLS del transporte.
+  final List<int> payload;
   final int timestamp;
 
   RelayMessage({

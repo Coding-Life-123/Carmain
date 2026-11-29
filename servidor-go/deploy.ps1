@@ -13,8 +13,7 @@ param(
   [string]$VpsHost = "CAMBIA-ME.duckdns.org",
   [string]$VpsUser = "ubuntu",
   [string]$KeyFile = "$env:USERPROFILE\.ssh\carmain_vps",
-  # Go no está en el PATH de este PC — ruta del toolchain local.
-  [string]$GoExe = "C:\Users\David\go-toolchain\go\bin\go.exe"
+  [string]$GoExe = "go"
 )
 $ErrorActionPreference = "Stop"
 if ($VpsHost -like "CAMBIA-ME*") { throw "Edita -VpsHost (o el default) con tu subdominio DuckDNS." }

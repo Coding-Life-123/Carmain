@@ -54,6 +54,7 @@ dependencies:
   qr_flutter: ^4.1.0
   image_picker: ^1.2.4
   cached_network_image: ^4.0.7
+  flutter_secure_storage: ^10.3.4
 
 dev_dependencies:
   flutter_test:

@@ -17,6 +17,13 @@ void main() {
     final jsonContent = File(path).readAsStringSync();
     final List<dynamic> vectores = jsonDecode(jsonContent);
 
+    // Fijar "ahora": los vectores usan ultimaVezFecha 2026-01-01 con
+    // intervalos de 12 meses — sin fecha fija, el test es una bomba de
+    // tiempo (al acercarse 2026-12 el estado por tiempo degrada el OK
+    // esperado a proximo). 2026-06-01 deja ~7 meses de margen (> umbral
+    // de 35 días) para todos los vectores.
+    final ahora = DateTime(2026, 6, 1);
+
     for (final v in vectores) {
       final desc = v['descripcion'] as String;
       final kmActual = v['kmActual'] as int;
@@ -48,7 +55,7 @@ void main() {
         ultimaVezFecha: ultimaVezFecha,
       );
 
-      final resultado = item.estado(kmActual, tipoUso);
+      final resultado = item.estado(kmActual, tipoUso, ahora: ahora);
       expect(resultado, estadoEsperado, reason: 'Falla en vector: "$desc"');
     }
   });

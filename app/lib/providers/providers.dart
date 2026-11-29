@@ -8,12 +8,14 @@ import '../database/database.dart';
 import '../models/enums.dart';
 import '../models/motorizacion.dart';
 import '../models/plan_mantenimiento.dart';
+import '../models/plan_suscripcion.dart';
 import '../models/registro_mantenimiento.dart';
 import '../models/vehiculo.dart';
 import '../services/api_client.dart';
 import '../services/api_config.dart';
 import '../utils/analitica_vehiculo.dart';
 import '../widgets/estado_plan.dart';
+import 'suscripcion_providers.dart';
 
 // ─────────────────────────── Infraestructura ───────────────────────────
 
@@ -133,12 +135,13 @@ final repositoryProvider = Provider<VehiculoRepository>((ref) {
   return VehiculoRepository(ref.watch(databaseProvider));
 });
 
-/// Cliente HTTP del backend Go — se recrea cuando cambia la URL o la
-/// API key efectiva.
+/// Cliente HTTP del backend Go — se recrea cuando cambia la URL, la
+/// API key efectiva o el token de cuenta autenticada.
 final apiClientProvider = Provider<ApiClient>((ref) {
   return ApiClient(
     baseUrl: ref.watch(servidorUrlProvider),
     apiKey: ref.watch(apiKeyEfectivaProvider),
+    authToken: ref.watch(authTokenProvider),
   );
 });
 
@@ -184,6 +187,12 @@ final motorizacionBusquedaProvider =
   final anio = int.tryParse(partes[2]);
   final trim = partes[3];
   if (marca.isEmpty || modelo.isEmpty || anio == null) return null;
+
+  // En runtime con cuenta requerida en endpoints IA, evita ruido 401 si no hay sesión.
+  if (ref.watch(sharedPreferencesProvider) != null &&
+      ref.watch(authTokenProvider) == null) {
+    return null;
+  }
 
   final api = ref.watch(apiClientProvider);
   try {
@@ -481,22 +490,57 @@ final crearVehiculoProvider =
   final repo = ref.watch(repositoryProvider);
   final api = ref.watch(apiClientProvider);
 
+  // 0. Validar tope de vehículos del plan actual (local y servidor si hay sesión).
+  final ent = ref.read(entitlementsActualesProvider);
+  final planActual = ref.read(planEfectivoProvider);
+  if (ent.maxVehiculos != null) {
+    final existentes = await repo.getAllVehiculos();
+    final yaExiste = existentes.any((v) => v.id == vehiculo.id);
+    if (!yaExiste && existentes.length >= ent.maxVehiculos!) {
+      throw QuotaExceededException(
+        mensaje:
+            'Alcanzaste el límite de ${ent.maxVehiculos} vehículo(s) del plan ${planActual.label}. Pasa a CarMain Plus para vehículos ilimitados.',
+        recurso: 'vehiculos',
+        planActual: planActual,
+        maxPermitido: ent.maxVehiculos,
+      );
+    }
+  }
+
+  final conexion = ref.read(conexionServidorProvider);
+  final servidorDesconectado = conexion.asData?.value == false;
+  if (!servidorDesconectado && ref.read(authTokenProvider) != null) {
+    try {
+      final cuentaActualizada =
+          await api.registrarVehiculoEnCuenta(vehiculo.id);
+      await ref
+          .read(cuentaActualProvider.notifier)
+          .actualizarLocal(cuentaActualizada);
+    } on QuotaExceededException {
+      rethrow;
+    } catch (e) {
+      debugPrint(
+          '[crearVehiculoProvider] No se pudo sincronizar cupo en servidor ($e). Continuando en modo local.');
+    }
+  }
+
   // 1. Guardar el vehículo localmente.
   await repo.saveVehiculo(vehiculo);
 
   // 2. Solicitar el plan al backend (biblioteca central + IA).
-  // Si el probe ya determinó que no hay conexión, saltamos directamente al plan local (fast-path).
+  // Si el probe ya determinó que no hay conexión o el usuario opera sin cuenta,
+  // saltamos directamente al plan local (fast-path).
+  final requiereLogin = ref.read(sharedPreferencesProvider) != null &&
+      ref.read(authTokenProvider) == null;
   PlanMantenimiento? plan;
-  final conexion = ref.read(conexionServidorProvider);
-  final servidorDesconectado = conexion.asData?.value == false;
-  if (!servidorDesconectado) {
+  if (!servidorDesconectado && !requiereLogin) {
     try {
       plan = await api.solicitarPlan(vehiculo);
     } catch (e) {
       debugPrint('[crearVehiculoProvider] Backend no disponible ($e). Generando plan base local.');
     }
   } else {
-    debugPrint('[crearVehiculoProvider] Backend desconectado según probe. Usando plan base local directamente.');
+    debugPrint('[crearVehiculoProvider] Modo offline/sin cuenta. Usando plan base local directamente.');
   }
 
   // 3. Fallback: Si el backend no está disponible o no respondió, usar plan base local.
@@ -572,7 +616,9 @@ final actualizarVehiculoProvider =
     PlanMantenimiento? plan;
     final conexion = ref.read(conexionServidorProvider);
     final servidorDesconectado = conexion.asData?.value == false;
-    if (!servidorDesconectado) {
+    final requiereLogin = ref.read(sharedPreferencesProvider) != null &&
+        ref.read(authTokenProvider) == null;
+    if (!servidorDesconectado && !requiereLogin) {
       try {
         plan = await api.solicitarPlan(vehiculo);
       } catch (e) {
@@ -581,7 +627,7 @@ final actualizarVehiculoProvider =
       }
     } else {
       debugPrint(
-          '[actualizarVehiculoProvider] Backend desconectado según probe. Usando plan base local directamente.');
+          '[actualizarVehiculoProvider] Modo offline/sin cuenta. Usando plan base local directamente.');
     }
     plan ??= _generarPlanBaseLocal(vehiculo);
 
@@ -616,6 +662,15 @@ final actualizarVehiculoProvider =
 final eliminarVehiculoProvider =
     FutureProvider.family<void, String>((ref, id) async {
   await ref.watch(repositoryProvider).deleteVehiculo(id);
+  if (ref.read(authTokenProvider) != null) {
+    try {
+      final actualizada =
+          await ref.read(apiClientProvider).liberarVehiculoEnCuenta(id);
+      await ref.read(cuentaActualProvider.notifier).actualizarLocal(actualizada);
+    } catch (e) {
+      debugPrint('[eliminarVehiculoProvider] Error liberando cupo en servidor: $e');
+    }
+  }
   if (ref.read(vehiculoActivoIdProvider) == id) {
     await ref.read(vehiculoActivoIdProvider.notifier).setVehiculoActivo(null);
   }
@@ -653,6 +708,10 @@ final infoCodigoMotorProvider =
     FutureProvider.autoDispose.family<OpcionMotor?, String>(
         (ref, codigo) async {
   if (codigo.length < 2) return null;
+  if (ref.watch(sharedPreferencesProvider) != null &&
+      ref.watch(authTokenProvider) == null) {
+    return null;
+  }
   final api = ref.watch(apiClientProvider);
   try {
     return await api.buscarComponenteMotor(codigo);
@@ -668,6 +727,10 @@ final infoCodigoTransmisionProvider =
     FutureProvider.autoDispose.family<OpcionTransmision?, String>(
         (ref, codigo) async {
   if (codigo.length < 2) return null;
+  if (ref.watch(sharedPreferencesProvider) != null &&
+      ref.watch(authTokenProvider) == null) {
+    return null;
+  }
   final api = ref.watch(apiClientProvider);
   try {
     return await api.buscarComponenteTransmision(codigo);

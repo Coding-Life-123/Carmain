@@ -1,6 +1,7 @@
 package biblioteca
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -8,45 +9,32 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/carmain/servidor-go/shared"
 	"github.com/gin-gonic/gin"
 )
 
-// cacheComponentes guarda búsquedas de información por código (motor o
-// transmisión) en memoria, indexadas por "tipo|CODIGO". Thread-safe.
-//
-// Como la cache de motorizaciones, solo se guardan resultados encontrados:
-// un código sin datos (o con error de Gemini) se reintenta la próxima vez.
-var cacheComponentes = struct {
-	mu   sync.RWMutex
-	data map[string]*respuestaComponente
-}{data: make(map[string]*respuestaComponente)}
+type entryComponente struct {
+	resp      *respuestaComponente
+	ultimoUso time.Time
+}
 
-// respuestaComponente es lo que devuelve GET /api/componente.
-//
-// Opcion lleva un shared.OpcionMotor o shared.OpcionTransmision según el
-// parámetro tipo — el cliente sabe cuál pidió y cómo parsearlo. Nunca se
-// devuelve error HTTP por "no encontrado": encontrado=false y la app deja
-// los campos manuales.
+var cacheComponentes = struct {
+	mu   sync.Mutex
+	data map[string]*entryComponente
+}{data: make(map[string]*entryComponente)}
+
+var componenteCoalescer = NewCoalescer[*respuestaComponente]()
+
 type respuestaComponente struct {
 	Encontrado bool `json:"encontrado"`
 	Opcion     any  `json:"opcion,omitempty"`
 	DesdeCache bool `json:"desdeCache"`
 }
 
-// ComponenteHandler maneja GET /api/componente.
-//
-// Busca la información de un código de motor o de transmisión concreto:
-// el usuario del formulario puede escribir el código directamente y la
-// app auto-rellena los detalles (combustible, cilindrada, marchas...).
-// Usa Gemini con búsqueda web (grounding con Google Search).
-//
-// Query params: tipo (motor|transmision), codigo.
-// Respuesta: {encontrado, opcion?, desdeCache}
 func (h *Handler) ComponenteHandler(c *gin.Context) {
 	tipo := c.Query("tipo")
-	// En mayúsculas para que "k4j" y "K4J" compartan entrada de cache.
 	codigo := strings.ToUpper(strings.TrimSpace(c.Query("codigo")))
 
 	if codigo == "" || (tipo != "motor" && tipo != "transmision") {
@@ -58,44 +46,60 @@ func (h *Handler) ComponenteHandler(c *gin.Context) {
 
 	clave := fmt.Sprintf("%s|%s", tipo, codigo)
 
-	// 1. Buscar en cache
-	cacheComponentes.mu.RLock()
-	resp, ok := cacheComponentes.data[clave]
-	cacheComponentes.mu.RUnlock()
+	cacheComponentes.mu.Lock()
+	ent, ok := cacheComponentes.data[clave]
 	if ok {
-		log.Printf("[componente] servido desde cache: %s %s", tipo, codigo)
-		hit := *resp
+		ent.ultimoUso = time.Now()
+		hit := *ent.resp
+		cacheComponentes.mu.Unlock()
+		log.Printf("[componente] servido desde cache")
 		hit.DesdeCache = true
 		c.JSON(http.StatusOK, hit)
 		return
 	}
+	cacheComponentes.mu.Unlock()
 
-	// 2. Investigar con Gemini + búsqueda web
-	resp = investigarComponente(tipo, codigo)
-
-	log.Printf("[componente] %s %s: encontrado=%v", tipo, codigo, resp.Encontrado)
-
-	// 3. Cachear solo si se encontró (ver comentario en la cache)
-	if resp.Encontrado {
-		cacheComponentes.mu.Lock()
-		cacheComponentes.data[clave] = resp
-		cacheComponentes.mu.Unlock()
-	}
+	ctx := c.Request.Context()
+	resp, _ := componenteCoalescer.Do(clave, func() (*respuestaComponente, error) {
+		r := investigarComponenteCtx(ctx, tipo, codigo)
+		r.DesdeCache = false
+		if r.Encontrado {
+			cacheComponentes.mu.Lock()
+			cacheComponentes.data[clave] = &entryComponente{resp: r, ultimoUso: time.Now()}
+			if len(cacheComponentes.data) > maxCacheEntries {
+				var oldK string
+				var oldT time.Time
+				first := true
+				for k, v := range cacheComponentes.data {
+					if first || v.ultimoUso.Before(oldT) {
+						oldK = k
+						oldT = v.ultimoUso
+						first = false
+					}
+				}
+				if oldK != "" {
+					delete(cacheComponentes.data, oldK)
+				}
+			}
+			cacheComponentes.mu.Unlock()
+		}
+		return r, nil
+	})
 
 	c.JSON(http.StatusOK, resp)
 }
 
-// investigarComponente consulta a Gemini la información de un código de
-// motor o de transmisión. Ante cualquier problema (sin key, error de API,
-// JSON ilegible, sin datos) devuelve encontrado=false — nunca un error:
-// es un asistente del formulario, no un paso crítico.
 func investigarComponente(tipo, codigo string) *respuestaComponente {
+	return investigarComponenteCtx(context.Background(), tipo, codigo)
+}
+
+func investigarComponenteCtx(ctx context.Context, tipo, codigo string) *respuestaComponente {
 	if geminiApiKey() == "" {
 		log.Println("[componente] GEMINI_API_KEY no configurada — sin datos")
 		return &respuestaComponente{}
 	}
 
-	texto, err := llamarGemini(construirPromptComponente(tipo, codigo))
+	texto, err := llamarGeminiCtx(ctx, construirPromptComponente(tipo, codigo))
 	if err != nil {
 		log.Printf("[componente] error llamando a Gemini: %v", err)
 		return &respuestaComponente{}
@@ -319,6 +323,7 @@ func isDigit(b byte) bool { return b >= '0' && b <= '9' }
 // (enums TipoCombustible y TipoTransmision en app/lib/models/enums.dart) —
 // valores fuera de esos conjuntos se ignoran en el cliente.
 func construirPromptComponente(tipo, codigo string) string {
+	codigoLimpio := sanitizarCampoPrompt(codigo, 64)
 	if tipo == "motor" {
 		return fmt.Sprintf(`Eres un experto automotriz con acceso a búsqueda web. Investiga este código de motor de fábrica: %s
 
@@ -342,7 +347,7 @@ Reglas:
 - "potenciaHp" es la potencia en caballos de fuerza (HP) y "torqueNm" el torque en newton-metro (Nm): números sin unidad. Si la fuente solo da otra unidad, CONVIERTE exactamente con: 1 kW = 1.341 HP; 1 PS (CV) = 0.9863 HP; 1 lb-ft = 1.3558 Nm; 1 kgm = 9.8067 Nm. NUNCA reportes la cifra de otra unidad sin convertir.
 - Campos opcionales (descripcion, cilindrada, cilindros, aspiracion, potenciaHp, torqueNm): omítelos si no los conoces con certeza.
 - Una fuente debe mencionar EXACTAMENTE el código "%s" para atribuirle especificaciones — el parecido con otros códigos del mismo fabricante NO basta (familias con prefijos comunes mezclan manuales, automáticas y DCT).
-- Si ninguna fuente confirma el código exacto, devuelve {"codigo": "%s"} sin más campos. NO inventes.`, codigo, codigo, codigo, codigo, codigo)
+- Si ninguna fuente confirma el código exacto, devuelve {"codigo": "%s"} sin más campos. NO inventes.`, codigoLimpio, codigoLimpio, codigoLimpio, codigoLimpio, codigoLimpio)
 	}
 
 	return fmt.Sprintf(`Eres un experto automotriz con acceso a búsqueda web. Investiga este código de transmisión/caja de fábrica: %s
@@ -362,5 +367,5 @@ Reglas:
 - "tipo" DEBE ser exactamente uno de los valores listados (el consumidor lo valida contra un enum estricto).
 - Campos opcionales (descripcion, marchas): omítelos si no los conoces con certeza.
 - Una fuente debe mencionar EXACTAMENTE el código "%s" para atribuirle tipo o marchas — el parecido con otros códigos del mismo fabricante NO basta (familias con prefijos comunes mezclan manuales, automáticas y DCT).
-- Si ninguna fuente confirma el código exacto, devuelve {"codigo": "%s"} sin más campos. NO inventes.`, codigo, codigo, codigo, codigo, codigo)
+- Si ninguna fuente confirma el código exacto, devuelve {"codigo": "%s"} sin más campos. NO inventes.`, codigoLimpio, codigoLimpio, codigoLimpio, codigoLimpio, codigoLimpio)
 }

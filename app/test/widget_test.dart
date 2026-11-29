@@ -238,6 +238,11 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Ingeniería del Swap y Puntos Críticos'), findsOneWidget);
+    // El título no debe quedar aplastado en una columna estrecha por los badges.
+    final tituloSwapBox = tester.renderObject<RenderBox>(
+      find.text('Ingeniería del Swap y Puntos Críticos'),
+    );
+    expect(tituloSwapBox.size.width, greaterThan(220));
     expect(find.text('1 riesgo alto'), findsOneWidget);
     expect(find.text('Sobrecarga de par torsional'), findsOneWidget);
     expect(

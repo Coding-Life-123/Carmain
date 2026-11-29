@@ -5,13 +5,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../models/plan_suscripcion.dart';
 import '../../models/vehiculo.dart';
 import '../../providers/providers.dart';
+import '../../providers/suscripcion_providers.dart';
 import '../../theme/ios_theme.dart';
 import '../../utils/formato.dart';
 import '../../widgets/estado_plan.dart';
 import '../../widgets/ios_components.dart';
 import '../../widgets/vehiculo_avatar.dart';
+import '../planes/planes_screen.dart';
 
 /// Filtro de estado de vehículos en el menú lateral de garaje.
 enum FiltroEstadoDashboard { todos, pendientes, alDia }
@@ -29,6 +32,7 @@ class GarajeSidebar extends ConsumerStatefulWidget {
     required this.onEditarVehiculo,
     required this.onActualizarKm,
     required this.onEliminarVehiculo,
+    this.onAbrirPlanes,
     this.onCerrar,
   });
 
@@ -38,6 +42,7 @@ class GarajeSidebar extends ConsumerStatefulWidget {
   final ValueChanged<Vehiculo> onEditarVehiculo;
   final ValueChanged<Vehiculo> onActualizarKm;
   final ValueChanged<Vehiculo> onEliminarVehiculo;
+  final VoidCallback? onAbrirPlanes;
   final VoidCallback? onCerrar;
 
   @override
@@ -60,6 +65,9 @@ class _GarajeSidebarState extends ConsumerState<GarajeSidebar> {
     final theme = Theme.of(context);
     final garajeAsync = ref.watch(vehiculosGarajeProvider);
     final conexionAsync = ref.watch(conexionServidorProvider);
+    final servidorUrl = ref.watch(servidorUrlProvider);
+    final esServidorNoOficial = servidorUrl !=
+        ServidorUrlNotifier.normalizar(ServidorUrlNotifier.urlPorDefecto);
     final isDark = theme.brightness == Brightness.dark;
 
     return Material(
@@ -112,6 +120,40 @@ class _GarajeSidebarState extends ConsumerState<GarajeSidebar> {
                 ],
               ),
             ),
+
+            // ── Aviso persistente cuando apunta a un servidor personalizado (S-18) ──
+            if (esServidorNoOficial)
+              Container(
+                margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: cm.statusVencido.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: cm.statusVencido.withValues(alpha: 0.35),
+                    width: 0.7,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      CupertinoIcons.exclamationmark_triangle_fill,
+                      size: 14,
+                      color: cm.statusVencido,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'Servidor personalizado activo (no oficial)',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: cm.statusVencido,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
 
             // ── Cuerpo con buscador, segmentado y lista ──
             Expanded(
@@ -251,25 +293,121 @@ class _GarajeSidebarState extends ConsumerState<GarajeSidebar> {
               ),
             ),
 
-            // ── Pie fijo: Agregar nuevo vehículo ──
-            Container(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
-              decoration: BoxDecoration(
-                border: Border(
-                  top: BorderSide(color: cm.hairline, width: 0.6),
-                ),
-              ),
-              child: SizedBox(
-                width: double.infinity,
-                child: FilledButton.icon(
-                  onPressed: () {
-                    HapticFeedback.lightImpact();
-                    widget.onCrearVehiculo();
-                  },
-                  icon: const Icon(CupertinoIcons.add, size: 18),
-                  label: const Text('Nuevo vehículo'),
-                ),
-              ),
+            // ── Pie fijo: Mi Plan + Agregar nuevo vehículo ──
+            Builder(
+              builder: (context) {
+                final cupo = ref.watch(cupoVehiculosProvider);
+                final cuenta = ref.watch(cuentaActualProvider);
+                final limiteAlcanzado = !cupo.puedeAgregar;
+                return Container(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+                  decoration: BoxDecoration(
+                    border: Border(
+                      top: BorderSide(color: cm.hairline, width: 0.6),
+                    ),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      InkWell(
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          if (widget.onAbrirPlanes != null) {
+                            widget.onAbrirPlanes!();
+                          } else {
+                            Navigator.push(
+                              context,
+                              CupertinoPageRoute(
+                                builder: (_) => const PlanesScreen(),
+                              ),
+                            );
+                          }
+                        },
+                        borderRadius: BorderRadius.circular(12),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 9,
+                          ),
+                          decoration: BoxDecoration(
+                            color: cm.card,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: cupo.plan == TipoPlanSuscripcion.gratis
+                                  ? cm.hairline
+                                  : cm.accent.withValues(alpha: 0.4),
+                              width: 0.7,
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                cupo.plan == TipoPlanSuscripcion.gratis
+                                    ? CupertinoIcons.shield_lefthalf_fill
+                                    : CupertinoIcons.star_fill,
+                                size: 16,
+                                color: cm.accent,
+                              ),
+                              const SizedBox(width: 9),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Mi Plan · ${cupo.plan.label}',
+                                      style: theme.textTheme.bodySmall?.copyWith(
+                                        fontWeight: FontWeight.w700,
+                                        color: cm.textPrimary,
+                                      ),
+                                    ),
+                                    Text(
+                                      cuenta != null
+                                          ? '${cuenta.email} · ${cupo.maximo != null ? '${cupo.usados}/${cupo.maximo}' : '${cupo.usados}/∞'}'
+                                          : 'Sin cuenta · ${cupo.maximo != null ? '${cupo.usados}/${cupo.maximo} vehículo' : '${cupo.usados}'}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.bodySmall?.copyWith(
+                                        fontSize: 11.5,
+                                        color: cm.textSecondary,
+                                      ).tabular,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Icon(
+                                CupertinoIcons.chevron_right,
+                                size: 14,
+                                color: cm.textTertiary,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          onPressed: () {
+                            HapticFeedback.lightImpact();
+                            widget.onCrearVehiculo();
+                          },
+                          icon: Icon(
+                            limiteAlcanzado
+                                ? CupertinoIcons.lock_fill
+                                : CupertinoIcons.add,
+                            size: 17,
+                          ),
+                          label: Text(
+                            limiteAlcanzado
+                                ? 'Nuevo vehículo (Límite ${cupo.maximo}/${cupo.maximo})'
+                                : 'Nuevo vehículo',
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
             ),
           ],
         ),
@@ -422,7 +560,6 @@ class _GarajeVehiculoCard extends StatelessWidget {
                     vehiculo: v,
                     size: 48,
                     borderRadius: 12,
-                    backgroundColor: cm.secondarySurface.withValues(alpha: 0.55),
                   ),
                   const SizedBox(width: 12),
                   Expanded(

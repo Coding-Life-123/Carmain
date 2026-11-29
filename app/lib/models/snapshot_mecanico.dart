@@ -9,6 +9,7 @@ class SnapshotMecanico {
     required Vehiculo vehiculo,
     required PlanMantenimiento? plan,
     required List<RegistroMantenimiento> registros,
+    bool incluirPlaca = false,
     bool incluirVin = false,
     bool incluirNotasUso = false,
     bool incluirHistorial = true,
@@ -24,7 +25,9 @@ class SnapshotMecanico {
         'modelo': vehiculo.modelo,
         'anio': vehiculo.anio,
         'trim': vehiculo.trim,
-        'placa': vehiculo.placa,
+        // La placa es PII del vehículo (identifica al dueño ante tránsito
+        // y aseguradoras): opt-in explícito, igual que el VIN (S-10).
+        'placa': incluirPlaca ? vehiculo.placa : null,
         'vin': incluirVin ? vehiculo.vin : null,
         'drivetrain': vehiculo.drivetrain.name.toUpperCase(),
         'kilometrajeActual': vehiculo.kilometrajeActual,

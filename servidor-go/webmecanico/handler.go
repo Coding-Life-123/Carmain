@@ -14,9 +14,17 @@ import (
 //go:embed dist/*
 var distFS embed.FS
 
-// Handler sirve los archivos estáticos de la SPA web-mecanico.
-// Todas las rutas bajo /m o /m/* que no coincidan con un asset estático
-// retornan index.html para soportar el routing SPA del lado del cliente.
+const cspWebMecanico = "default-src 'self'; " +
+	"script-src 'self'; " +
+	"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
+	"font-src 'self' https://fonts.gstatic.com; " +
+	"img-src 'self' data:; " +
+	"connect-src 'self'; " +
+	"object-src 'none'; " +
+	"base-uri 'none'; " +
+	"frame-ancestors 'none'"
+
+// Handler sirve los archivos estáticos de la SPA web-mecanico con CSP estricta.
 func Handler() gin.HandlerFunc {
 	subFS, err := fs.Sub(distFS, "dist")
 	if err != nil {
@@ -29,26 +37,23 @@ func Handler() gin.HandlerFunc {
 	}
 
 	return func(c *gin.Context) {
+		c.Header("Content-Security-Policy", cspWebMecanico)
+
 		reqPath := c.Param("path")
 		reqPath = strings.TrimPrefix(reqPath, "/")
 
-		// Si es la raíz o index.html, servir index.html
 		if reqPath == "" || reqPath == "index.html" {
 			servirIndex(c, indexHTML)
 			return
 		}
 
-		// Leer archivo solicitado en el dist embebido
 		data, err := fs.ReadFile(subFS, reqPath)
 		if err != nil {
-			// Si no existe (rutas virtuales SPA), servir index.html
 			servirIndex(c, indexHTML)
 			return
 		}
 
-		// Cabeceras de cache
 		if strings.HasPrefix(reqPath, "assets/") {
-			// Assets de Vite con hash inmutable por 1 año
 			c.Header("Cache-Control", "public, max-age=31536000, immutable")
 		} else {
 			c.Header("Cache-Control", "no-cache")

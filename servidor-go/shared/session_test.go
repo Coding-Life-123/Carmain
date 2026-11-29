@@ -35,7 +35,7 @@ func TestSesionesTokenLargoYCodigoCorto(t *testing.T) {
 	if !ok2 || s2 == nil {
 		t.Fatal("validación por token largo falló")
 	}
-	if s1 != s2 {
+	if s1.Codigo != s2.Codigo || s1.TokenLargo != s2.TokenLargo {
 		t.Fatal("código corto y token largo deben referenciar la misma sesión")
 	}
 }
@@ -80,6 +80,46 @@ func TestGuardarPropuestaIdempotenciaYLimite(t *testing.T) {
 	guardado21, _ := m.GuardarPropuesta(s.Codigo, p21)
 	if guardado21 {
 		t.Fatal("se esperaba rechazo al superar el límite de 20 propuestas por sesión")
+	}
+}
+
+// TestSesionesLegacySinCuentaNoOperablesPorCuentas (S-37): las sesiones
+// creadas antes de la exigencia de cuenta (sin CuentaID) no pueden ser
+// revocadas, leídas ni confirmadas por NINGUNA cuenta autenticada —
+// deny-by-default. Solo el flujo público (código/token) les aplica.
+func TestSesionesLegacySinCuentaNoOperablesPorCuentas(t *testing.T) {
+	m := &ManejadorSesiones{
+		sesiones: make(map[string]*SesionRelay),
+	}
+
+	// Sesión "legacy": creada sin cuenta (como se hacía antes del hardening).
+	s := m.Crear("LEGACY", "veh-old", 1*time.Hour, nil)
+	_, _ = m.GuardarPropuesta(s.Codigo, map[string]interface{}{"id": "p1"})
+
+	cuentaAtacante := "cuenta-atacante"
+
+	if _, encontrada, autorizada := m.RevocarPorCuenta(s.Codigo, cuentaAtacante); autorizada {
+		t.Fatal("una cuenta ajena no puede revocar una sesión legacy sin CuentaID")
+	} else if !encontrada {
+		t.Fatal("la sesión legacy existe — debe reportarse como encontrada")
+	}
+
+	if _, _, autorizada := m.ObtenerPropuestasPorCuenta(s.Codigo, cuentaAtacante); autorizada {
+		t.Fatal("una cuenta ajena no puede leer propuestas de una sesión legacy")
+	}
+
+	if _, autorizada := m.ConfirmarPropuestasPorCuenta(s.Codigo, cuentaAtacante); autorizada {
+		t.Fatal("una cuenta ajena no puede confirmar propuestas de una sesión legacy")
+	}
+
+	// La sesión sigue viva para el flujo público (mecánico con código/token):
+	// el deny-by-default no rompe el depósito store-and-forward.
+	if !m.ExisteActiva(s.Codigo) {
+		t.Fatal("la sesión legacy debe seguir activa para el flujo público")
+	}
+	guardadoPub, _ := m.GuardarPropuesta(s.Codigo, map[string]interface{}{"id": "p2"})
+	if !guardadoPub {
+		t.Fatal("el depósito público de propuestas en sesión legacy debe seguir funcionando")
 	}
 }
 

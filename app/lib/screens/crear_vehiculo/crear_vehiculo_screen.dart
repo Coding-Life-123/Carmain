@@ -8,11 +8,14 @@ import 'package:uuid/uuid.dart';
 import '../../models/componente.dart';
 import '../../models/enums.dart';
 import '../../models/motorizacion.dart';
+import '../../models/plan_suscripcion.dart';
 import '../../models/vehiculo.dart';
 import '../../providers/providers.dart';
+import '../../providers/suscripcion_providers.dart';
 import '../../theme/ios_theme.dart';
 import '../../utils/formato.dart';
 import '../../widgets/ios_components.dart';
+import '../planes/planes_screen.dart';
 
 /// Pantalla "Crear Vehículo".
 ///
@@ -540,6 +543,12 @@ class _CrearVehiculoScreenState extends ConsumerState<CrearVehiculoScreen> {
         ),
       );
       Navigator.of(context).pop();
+    } on QuotaExceededException catch (_) {
+      if (!mounted) return;
+      await mostrarPaywallLimiteVehiculo(
+        context,
+        cupo: ref.read(cupoVehiculosProvider),
+      );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(

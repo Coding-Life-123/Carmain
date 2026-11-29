@@ -1,38 +1,32 @@
 package biblioteca
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/carmain/servidor-go/shared"
 	"github.com/gin-gonic/gin"
 )
 
-// cacheMotorizaciones guarda búsquedas de motorización en memoria, indexadas
-// por "marca|modelo|anio|trim". Thread-safe.
-//
-// Solo se cachean respuestas con resultados: una búsqueda vacía (sin API key,
-// sin datos, o con error) se reintenta la próxima vez.
-var cacheMotorizaciones = struct {
-	mu   sync.RWMutex
-	data map[string]*shared.RespuestaMotorizacion
-}{data: make(map[string]*shared.RespuestaMotorizacion)}
+type entryMotorizacion struct {
+	resp      *shared.RespuestaMotorizacion
+	ultimoUso time.Time
+}
 
-// MotorizacionHandler maneja GET /api/motorizacion.
-//
-// Busca las motorizaciones de fábrica de un modelo/año usando Gemini con
-// búsqueda web (grounding con Google Search). La app la consulta mientras
-// el usuario llena el formulario para auto-rellenar motor y transmisión.
-//
-// Query params: marca, modelo, anio (requeridos), trim (opcional).
-// Respuesta: {motores, transmisiones, desdeCache}
-//
-// Sin GEMINI_API_KEY devuelve listas vacías — la app simplemente deja
-// los campos manuales.
+var cacheMotorizaciones = struct {
+	mu   sync.Mutex
+	data map[string]*entryMotorizacion
+}{data: make(map[string]*entryMotorizacion)}
+
+var motorizacionCoalescer = NewCoalescer[*shared.RespuestaMotorizacion]()
+
 func (h *Handler) MotorizacionHandler(c *gin.Context) {
 	marca := c.Query("marca")
 	modelo := c.Query("modelo")
@@ -47,50 +41,63 @@ func (h *Handler) MotorizacionHandler(c *gin.Context) {
 	}
 
 	anio, err := strconv.Atoi(anioStr)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "anio debe ser un número entero"})
+	if err != nil || anio < 1900 || anio > time.Now().Year()+2 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "anio inválido"})
 		return
 	}
 
 	clave := fmt.Sprintf("%s|%s|%d|%s", marca, modelo, anio, trim)
 
 	// 1. Buscar en cache
-	cacheMotorizaciones.mu.RLock()
-	resp, ok := cacheMotorizaciones.data[clave]
-	cacheMotorizaciones.mu.RUnlock()
+	cacheMotorizaciones.mu.Lock()
+	ent, ok := cacheMotorizaciones.data[clave]
 	if ok {
-		log.Printf("[motorizacion] servido desde cache para %s %s %d", marca, modelo, anio)
-		// Copia con el flag en true — el objeto cacheado vive con
-		// DesdeCache=false (así se serializó al generarse) y no se muta
-		// bajo el RLock de otros hits.
-		hit := *resp
+		ent.ultimoUso = time.Now()
+		hit := *ent.resp
+		cacheMotorizaciones.mu.Unlock()
+		log.Printf("[motorizacion] servido desde cache")
 		hit.DesdeCache = true
 		c.JSON(http.StatusOK, hit)
 		return
 	}
+	cacheMotorizaciones.mu.Unlock()
 
-	// 2. Investigar con Gemini + búsqueda web
-	resp = investigarMotorizacion(marca, modelo, anio, trim)
-	resp.DesdeCache = false
-
-	log.Printf("[motorizacion] %s %s %d: %d motores, %d transmisiones",
-		marca, modelo, anio, len(resp.Motores), len(resp.Transmisiones))
-
-	// 3. Cachear solo si hay resultados (ver comentario en la cache)
-	if len(resp.Motores) > 0 || len(resp.Transmisiones) > 0 {
-		cacheMotorizaciones.mu.Lock()
-		cacheMotorizaciones.data[clave] = resp
-		cacheMotorizaciones.mu.Unlock()
-	}
+	// 2. Investigar con singleflight + context
+	ctx := c.Request.Context()
+	resp, _ := motorizacionCoalescer.Do(clave, func() (*shared.RespuestaMotorizacion, error) {
+		r := investigarMotorizacionCtx(ctx, marca, modelo, anio, trim)
+		r.DesdeCache = false
+		if len(r.Motores) > 0 || len(r.Transmisiones) > 0 {
+			cacheMotorizaciones.mu.Lock()
+			cacheMotorizaciones.data[clave] = &entryMotorizacion{resp: r, ultimoUso: time.Now()}
+			if len(cacheMotorizaciones.data) > maxCacheEntries {
+				var oldK string
+				var oldT time.Time
+				first := true
+				for k, v := range cacheMotorizaciones.data {
+					if first || v.ultimoUso.Before(oldT) {
+						oldK = k
+						oldT = v.ultimoUso
+						first = false
+					}
+				}
+				if oldK != "" {
+					delete(cacheMotorizaciones.data, oldK)
+				}
+			}
+			cacheMotorizaciones.mu.Unlock()
+		}
+		return r, nil
+	})
 
 	c.JSON(http.StatusOK, resp)
 }
 
-// investigarMotorizacion consulta a Gemini las motorizaciones de fábrica
-// de un modelo/año. Ante cualquier problema (sin key, error de API, JSON
-// ilegible) retorna listas vacías — nunca un error: la búsqueda es un
-// asistente del formulario, no un paso crítico.
 func investigarMotorizacion(marca, modelo string, anio int, trim string) *shared.RespuestaMotorizacion {
+	return investigarMotorizacionCtx(context.Background(), marca, modelo, anio, trim)
+}
+
+func investigarMotorizacionCtx(ctx context.Context, marca, modelo string, anio int, trim string) *shared.RespuestaMotorizacion {
 	vacia := &shared.RespuestaMotorizacion{
 		Motores:       []shared.OpcionMotor{},
 		Transmisiones: []shared.OpcionTransmision{},
@@ -101,7 +108,7 @@ func investigarMotorizacion(marca, modelo string, anio int, trim string) *shared
 		return vacia
 	}
 
-	texto, err := llamarGemini(construirPromptMotorizacion(marca, modelo, anio, trim))
+	texto, err := llamarGeminiCtx(ctx, construirPromptMotorizacion(marca, modelo, anio, trim))
 	if err != nil {
 		log.Printf("[motorizacion] error llamando a Gemini: %v", err)
 		return vacia
@@ -134,10 +141,17 @@ func parsearRespuestaMotorizacion(texto string) *shared.RespuestaMotorizacion {
 		return vacia
 	}
 
+	drivetrainNorm := strings.ToUpper(strings.TrimSpace(crudo.Drivetrain))
+	switch drivetrainNorm {
+	case "FWD", "RWD", "AWD", "4WD":
+	default:
+		drivetrainNorm = ""
+	}
+
 	resp := &shared.RespuestaMotorizacion{
 		Motores:       []shared.OpcionMotor{},
 		Transmisiones: []shared.OpcionTransmision{},
-		Drivetrain:    crudo.Drivetrain,
+		Drivetrain:    drivetrainNorm,
 	}
 	for _, m := range crudo.Motores {
 		mapa, ok := m.(map[string]any)
@@ -169,10 +183,12 @@ func parsearRespuestaMotorizacion(texto string) *shared.RespuestaMotorizacion {
 // (enums TipoCombustible y TipoTransmision en app/lib/models/enums.dart) —
 // valores fuera de esos conjuntos se ignoran en el cliente.
 func construirPromptMotorizacion(marca, modelo string, anio int, trim string) string {
-	trimTexto := trim
+	trimTexto := sanitizarCampoPrompt(trim, 64)
 	if trimTexto == "" {
 		trimTexto = "(no especificado)"
 	}
+	marcaLimpia := sanitizarCampoPrompt(marca, 64)
+	modeloLimpio := sanitizarCampoPrompt(modelo, 64)
 
 	return fmt.Sprintf(`Eres un experto automotriz con acceso a búsqueda web. Investiga las motorizaciones de fábrica ofrecidas para este vehículo:
 
@@ -217,5 +233,5 @@ Reglas:
 - Usa códigos reales de fábrica; si un código no existe públicamente, usa un nombre descriptivo corto (ej. "Manual 5 velocidades"). NUNCA escribas "Desconocido", "Unknown" o "N/A" como código.
 - Campos opcionales (descripcion, cilindrada, cilindros, aspiracion, potenciaHp, torqueNm, marchas): omítelos si no los conoces con certeza.
 - Si no encuentras datos confiables del vehículo, devuelve {"motores": [], "transmisiones": []}. NO inventes.`,
-		marca, modelo, anio, trimTexto)
+		marcaLimpia, modeloLimpio, anio, trimTexto)
 }

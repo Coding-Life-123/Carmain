@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../models/enums.dart';
 import '../../../models/plan_mantenimiento.dart';
 import '../../../models/vehiculo.dart';
 import '../../../providers/providers.dart';
@@ -78,9 +79,40 @@ class _DetallePlanTabState extends State<DetallePlanTab> {
           };
         }).toList();
 
+        final tieneItemsBajaConfianza = evaluado.itemsOrdenados.any(
+          (e) =>
+              e.item.confianza == NivelConfianza.baja ||
+              e.item.fuente == FuentePlan.iaInferida,
+        );
+
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (tieneItemsBajaConfianza) ...[
+              IosGroupedCard(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                borderColor: cm.statusProximo.withValues(alpha: 0.35),
+                child: Row(
+                  children: [
+                    Icon(
+                      CupertinoIcons.info_circle_fill,
+                      size: 17,
+                      color: cm.statusProximo,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Plan estimado por IA: verifica los intervalos críticos con tu manual o taller.',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: cm.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
             // Banner de asistente de línea base si hay ítems sin registro
             if (evaluado.resumen.desconocidos > 0) ...[
               IosGroupedCard(

@@ -3,10 +3,13 @@ package shared
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"math/big"
 	"sync"
 	"time"
 )
+
+var ErrCupoSesionesExcedido = errors.New("límite de sesiones activas alcanzado")
 
 // ManejadorSesiones gestiona las sesiones de relay en memoria.
 // Es thread-safe: todas las operaciones están protegidas por un RWMutex.
@@ -22,73 +25,116 @@ var Sesiones = &ManejadorSesiones{
 
 const charsCodigo = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 
+func generarCodigoLocked(sesiones map[string]*SesionRelay) (string, error) {
+	for {
+		codigo := make([]byte, 6)
+		for i := 0; i < 6; i++ {
+			n, err := rand.Int(rand.Reader, big.NewInt(int64(len(charsCodigo))))
+			if err != nil {
+				return "", err
+			}
+			codigo[i] = charsCodigo[n.Int64()]
+		}
+		c := string(codigo)
+		if _, exists := sesiones[c]; !exists {
+			return c, nil
+		}
+	}
+}
+
 // GenerarCodigoUnico genera un código corto legible de 6 caracteres (ej. A7F9K2).
 func (m *ManejadorSesiones) GenerarCodigoUnico() string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-
-	for {
-		codigo := make([]byte, 6)
-		for i := 0; i < 6; i++ {
-			n, _ := rand.Int(rand.Reader, big.NewInt(int64(len(charsCodigo))))
-			codigo[i] = charsCodigo[n.Int64()]
-		}
-		c := string(codigo)
-		if _, exists := m.sesiones[c]; !exists {
-			return c
-		}
+	c, err := generarCodigoLocked(m.sesiones)
+	if err != nil {
+		return ""
 	}
+	return c
 }
 
 // GenerarTokenLargo genera un token seguro de alta entropía (16 bytes = 128 bits en hex).
 func (m *ManejadorSesiones) GenerarTokenLargo() string {
 	b := make([]byte, 16)
-	_, _ = rand.Read(b)
+	if _, err := rand.Read(b); err != nil {
+		return ""
+	}
 	return hex.EncodeToString(b)
+}
+
+func copiarSesion(s *SesionRelay) *SesionRelay {
+	copia := *s
+	if s.ConsultadaEn != nil {
+		t := *s.ConsultadaEn
+		copia.ConsultadaEn = &t
+	}
+	if s.Propuestas != nil {
+		copia.Propuestas = make([]any, len(s.Propuestas))
+		copy(copia.Propuestas, s.Propuestas)
+	}
+	return &copia
 }
 
 // Crear registra una nueva sesión en memoria con su código, token largo, vehículo y duración.
 func (m *ManejadorSesiones) Crear(codigo, vehiculoID string, duracion time.Duration, snapshot any) *SesionRelay {
+	s, _ := m.CrearParaCuenta(codigo, vehiculoID, "", 0, "", duracion, snapshot)
+	return s
+}
+
+// CrearParaCuenta valida el tope de sesiones activas (si maxActivas > 0 y cuentaID != "")
+// y crea la sesión atómicamente bajo el mismo lock (evita race TOCTOU).
+func (m *ManejadorSesiones) CrearParaCuenta(
+	codigo, vehiculoID, cuentaID string,
+	maxActivas int,
+	deviceID string,
+	duracion time.Duration,
+	snapshot any,
+) (*SesionRelay, error) {
 	ahora := time.Now()
-	tokenLargo := m.GenerarTokenLargo()
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return nil, err
+	}
+	tokenLargo := hex.EncodeToString(b)
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	// Si el código viene vacío o colisiona, generar uno nuevo
+	if cuentaID != "" && maxActivas > 0 {
+		activas := m.contarActivasPorCuentaLocked(cuentaID, ahora)
+		if activas >= maxActivas {
+			return nil, ErrCupoSesionesExcedido
+		}
+	}
+
 	if codigo == "" || m.sesiones[codigo] != nil {
-		for {
-			c := make([]byte, 6)
-			for i := 0; i < 6; i++ {
-				n, _ := rand.Int(rand.Reader, big.NewInt(int64(len(charsCodigo))))
-				c[i] = charsCodigo[n.Int64()]
-			}
-			codigo = string(c)
-			if _, exists := m.sesiones[codigo]; !exists {
-				break
-			}
+		var err error
+		codigo, err = generarCodigoLocked(m.sesiones)
+		if err != nil {
+			return nil, err
 		}
 	}
 
 	s := &SesionRelay{
-		Codigo:     codigo,
-		TokenLargo: tokenLargo,
-		VehiculoID: vehiculoID,
-		Activa:     true,
-		CreadaEn:   ahora,
-		ExpiraEn:   ahora.Add(duracion),
-		Snapshot:   snapshot,
-		Propuestas: make([]any, 0),
+		Codigo:        codigo,
+		TokenLargo:    tokenLargo,
+		VehiculoID:    vehiculoID,
+		CuentaID:      cuentaID,
+		DuenoDeviceID: deviceID,
+		Activa:        true,
+		CreadaEn:      ahora,
+		ExpiraEn:      ahora.Add(duracion),
+		Snapshot:      snapshot,
+		Propuestas:    make([]any, 0),
 	}
 
 	m.sesiones[codigo] = s
 	m.sesiones[tokenLargo] = s
-	return s
+	return copiarSesion(s), nil
 }
 
 // Validar verifica que una sesión existe, está activa y no ha expirado.
-// Acepta tanto el código corto (6 chars) como el token largo (32 chars hex).
-// Marca ConsultadaEn la primera vez que es consultada.
+// Devuelve una copia segura por valor (evita data races en callers concurrentes).
 func (m *ManejadorSesiones) Validar(clave string) (*SesionRelay, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -107,7 +153,55 @@ func (m *ManejadorSesiones) Validar(clave string) (*SesionRelay, bool) {
 		s.ConsultadaEn = &ahora
 	}
 
-	return s, true
+	return copiarSesion(s), true
+}
+
+// ValidarTokenLargo exige exclusivamente el token criptográfico largo (128 bits, >=16 chars)
+// y rechaza el código corto de 6 caracteres. Usado para lectura pública del snapshot (S-21).
+func (m *ManejadorSesiones) ValidarTokenLargo(token string) (*SesionRelay, bool) {
+	if len(token) < 16 {
+		return nil, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	s, ok := m.sesiones[token]
+	if !ok || s.TokenLargo == "" || s.TokenLargo != token {
+		return nil, false
+	}
+	if !s.Activa || time.Now().After(s.ExpiraEn) {
+		return nil, false
+	}
+	if s.ConsultadaEn == nil {
+		ahora := time.Now()
+		s.ConsultadaEn = &ahora
+	}
+	return copiarSesion(s), true
+}
+
+// ExisteActiva reporta si una sesión existe y está vigente, sin efectos
+// secundarios (no marca ConsultadaEn). Usado por el anti-fuerza bruta de
+// los endpoints públicos antes de operar sobre la sesión.
+func (m *ManejadorSesiones) ExisteActiva(clave string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	s, ok := m.sesiones[clave]
+	return ok && s.Activa && time.Now().Before(s.ExpiraEn)
+}
+
+// ContarActivas retorna el número de sesiones únicas vigentes en memoria (para telemetría S-03).
+func (m *ManejadorSesiones) ContarActivas() int {
+	ahora := time.Now()
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	vistas := make(map[string]struct{})
+	for _, s := range m.sesiones {
+		if s.Activa && ahora.Before(s.ExpiraEn) {
+			vistas[s.Codigo] = struct{}{}
+		}
+	}
+	return len(vistas)
 }
 
 // Revocar marca una sesión como inactiva. Retorna true si existía.
@@ -122,6 +216,68 @@ func (m *ManejadorSesiones) Revocar(clave string) bool {
 
 	s.Activa = false
 	return true
+}
+
+// RevocarPorCuenta revoca una sesión verificando ownership estricta de la
+// cuenta: la sesión debe pertenecer EXACTAMENTE a cuentaID. Las sesiones
+// legacy sin CuentaID (previas a la exigencia de cuenta) no son operables
+// por nadie vía los endpoints autenticados — deny-by-default.
+// Retorna (codigoCanonico, encontrada, autorizada).
+func (m *ManejadorSesiones) RevocarPorCuenta(clave, cuentaID string) (string, bool, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	s, ok := m.sesiones[clave]
+	if !ok {
+		return "", false, false
+	}
+	if s.CuentaID != cuentaID {
+		return "", true, false
+	}
+	s.Activa = false
+	return s.Codigo, true, true
+}
+
+// RevocarPorVehiculo revoca todas las sesiones activas asociadas a (cuentaID, vehiculoID)
+// y retorna los códigos canónicos revocados para cerrar WebSockets activos.
+func (m *ManejadorSesiones) RevocarPorVehiculo(cuentaID, vehiculoID string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	vistas := make(map[string]struct{})
+	var codigos []string
+	for _, s := range m.sesiones {
+		if s.VehiculoID == vehiculoID && (cuentaID == "" || s.CuentaID == cuentaID) && s.Activa {
+			s.Activa = false
+			if _, ok := vistas[s.Codigo]; !ok {
+				vistas[s.Codigo] = struct{}{}
+				codigos = append(codigos, s.Codigo)
+			}
+		}
+	}
+	return codigos
+}
+
+// RevocarTodasPorCuenta revoca todas las sesiones de taller activas pertenecientes a cuentaID.
+func (m *ManejadorSesiones) RevocarTodasPorCuenta(cuentaID string) []string {
+	if cuentaID == "" {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	vistas := make(map[string]struct{})
+	var codigos []string
+	for _, s := range m.sesiones {
+		if s.CuentaID == cuentaID && s.Activa {
+			s.Activa = false
+			if _, ok := vistas[s.Codigo]; !ok {
+				vistas[s.Codigo] = struct{}{}
+				codigos = append(codigos, s.Codigo)
+			}
+		}
+	}
+	return codigos
 }
 
 // Eliminar remueve una sesión del mapa en memoria.
@@ -177,6 +333,39 @@ func (m *ManejadorSesiones) AsignarDueno(clave, deviceID string) bool {
 	return true
 }
 
+// AsignarCuenta asocia una sesión de compartir con el ID de cuenta que la creó.
+func (m *ManejadorSesiones) AsignarCuenta(clave, cuentaID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	s, ok := m.sesiones[clave]
+	if !ok {
+		return false
+	}
+	s.CuentaID = cuentaID
+	return true
+}
+
+func (m *ManejadorSesiones) contarActivasPorCuentaLocked(cuentaID string, ahora time.Time) int {
+	if cuentaID == "" {
+		return 0
+	}
+	vistas := make(map[string]struct{})
+	for _, s := range m.sesiones {
+		if s.CuentaID == cuentaID && s.Activa && !ahora.After(s.ExpiraEn) {
+			vistas[s.Codigo] = struct{}{}
+		}
+	}
+	return len(vistas)
+}
+
+// ContarActivasPorCuenta cuenta cuántas sesiones únicas activas y vigentes tiene la cuenta.
+func (m *ManejadorSesiones) ContarActivasPorCuenta(cuentaID string) int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.contarActivasPorCuentaLocked(cuentaID, time.Now())
+}
+
 // AsignarMecanico registra el device ID del mecánico en la sesión.
 func (m *ManejadorSesiones) AsignarMecanico(clave, deviceID string) bool {
 	m.mu.Lock()
@@ -191,8 +380,6 @@ func (m *ManejadorSesiones) AsignarMecanico(clave, deviceID string) bool {
 }
 
 // GuardarPropuesta añade una propuesta de mantenimiento al buzón de la sesión.
-// Retorna (guardado, yaExistia) garantizando idempotencia si se reenvía el mismo id.
-// Aplica un límite de hasta 20 propuestas por sesión.
 func (m *ManejadorSesiones) GuardarPropuesta(clave string, propuesta any) (bool, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -202,12 +389,10 @@ func (m *ManejadorSesiones) GuardarPropuesta(clave string, propuesta any) (bool,
 		return false, false
 	}
 
-	// Límite de propuestas
 	if len(s.Propuestas) >= 20 {
 		return false, false
 	}
 
-	// Idempotencia por id si está presente
 	var propID string
 	if pMap, ok := propuesta.(map[string]interface{}); ok {
 		if id, ok := pMap["id"].(string); ok {
@@ -221,7 +406,7 @@ func (m *ManejadorSesiones) GuardarPropuesta(clave string, propuesta any) (bool,
 		for _, existente := range s.Propuestas {
 			if eMap, ok := existente.(map[string]interface{}); ok {
 				if eMap["id"] == propID {
-					return true, true // Idempotente
+					return true, true
 				}
 			} else if eV1, ok := existente.(PropuestaV1); ok {
 				if eV1.ID == propID {
@@ -237,29 +422,54 @@ func (m *ManejadorSesiones) GuardarPropuesta(clave string, propuesta any) (bool,
 
 // ObtenerPropuestas obtiene todas las propuestas acumuladas en el buzón.
 func (m *ManejadorSesiones) ObtenerPropuestas(clave string) ([]any, bool) {
+	p, ok, auth := m.ObtenerPropuestasPorCuenta(clave, "")
+	if !ok || !auth {
+		return nil, false
+	}
+	return p, true
+}
+
+// ObtenerPropuestasPorCuenta obtiene las propuestas verificando ownership
+// estricta: la sesión debe pertenecer exactamente a cuentaID. Sesiones
+// legacy sin CuentaID quedan inaccesibles desde endpoints autenticados.
+// Retorna (propuestas, encontradaYActiva, autorizada).
+func (m *ManejadorSesiones) ObtenerPropuestasPorCuenta(clave, cuentaID string) ([]any, bool, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
 	s, ok := m.sesiones[clave]
 	if !ok || !s.Activa || time.Now().After(s.ExpiraEn) {
-		return nil, false
+		return nil, false, false
+	}
+	if s.CuentaID != cuentaID {
+		return nil, true, false
 	}
 
 	propuestas := make([]any, len(s.Propuestas))
 	copy(propuestas, s.Propuestas)
-	return propuestas, true
+	return propuestas, true, true
 }
 
 // ConfirmarPropuestas vacía las propuestas del buzón tras ser integradas por el dueño.
 func (m *ManejadorSesiones) ConfirmarPropuestas(clave string) bool {
+	ok, auth := m.ConfirmarPropuestasPorCuenta(clave, "")
+	return ok && auth
+}
+
+// ConfirmarPropuestasPorCuenta vacía propuestas verificando ownership
+// estricta de la cuenta (deny-by-default para sesiones legacy sin CuentaID).
+func (m *ManejadorSesiones) ConfirmarPropuestasPorCuenta(clave, cuentaID string) (bool, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	s, ok := m.sesiones[clave]
 	if !ok || !s.Activa || time.Now().After(s.ExpiraEn) {
-		return false
+		return false, false
+	}
+	if s.CuentaID != cuentaID {
+		return true, false
 	}
 
 	s.Propuestas = make([]any, 0)
-	return true
+	return true, true
 }

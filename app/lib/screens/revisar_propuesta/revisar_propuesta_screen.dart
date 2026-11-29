@@ -92,6 +92,35 @@ class _RevisarPropuestaScreenState extends ConsumerState<RevisarPropuestaScreen>
   }
 
   Future<void> _aceptar() async {
+    final saltoKm =
+        widget.propuesta.kilometraje - widget.vehiculo.kilometrajeActual;
+    if (saltoKm > 20000) {
+      final continuar = await showCupertinoDialog<bool>(
+        context: context,
+        builder: (ctx) => CupertinoAlertDialog(
+          title: const Text('Salto alto de kilometraje'),
+          content: Text(
+            'El taller reportó ${formatearNumero(widget.propuesta.kilometraje)} km '
+            '(+${formatearNumero(saltoKm)} km respecto a los '
+            '${formatearNumero(widget.vehiculo.kilometrajeActual)} km actuales). '
+            '¿Confirmas que este odómetro es correcto?',
+          ),
+          actions: [
+            CupertinoDialogAction(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Revisar'),
+            ),
+            CupertinoDialogAction(
+              isDefaultAction: true,
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Confirmar'),
+            ),
+          ],
+        ),
+      );
+      if (continuar != true) return;
+    }
+
     setState(() => _procesando = true);
     try {
       final fechaPropuesta =

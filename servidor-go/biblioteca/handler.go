@@ -1,30 +1,79 @@
 package biblioteca
 
 import (
+	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/carmain/servidor-go/cuentas"
 	"github.com/carmain/servidor-go/relay"
+	"github.com/carmain/servidor-go/seguridad"
 	"github.com/carmain/servidor-go/shared"
 	"github.com/gin-gonic/gin"
 )
 
-// Handler contiene las dependencias compartidas entre los handlers REST.
+const (
+	minDuracionSesion = 60 * time.Second
+	maxDuracionSesion = 7 * 24 * time.Hour
+)
+
 type Handler struct {
 	Cache *Cache
+	// FB bloquea temporalmente IPs con demasiados códigos/tokens inválidos
+	// consecutivos contra los endpoints públicos de sesión (anti-fuerza
+	// bruta S-21). Nil = sin bloqueo (tests que no lo necesitan).
+	FB *seguridad.FailureBlocker
 }
 
-// NewHandler crea un nuevo conjunto de handlers con la cache global.
+// Umbral anti-fuerza bruta de los endpoints públicos de sesión: 10 fallos
+// consecutivos por IP → 15 minutos de bloqueo. Con 31^6 ≈ 887M códigos
+// posibles, un ataque distribuido queda en el orden de años por IP.
+const (
+	fallosBloqueoSesion = 10
+	bloqueoSesion       = 15 * time.Minute
+)
+
 func NewHandler() *Handler {
 	return &Handler{
 		Cache: GetCache(),
+		FB:    seguridad.NewFailureBlocker(fallosBloqueoSesion, bloqueoSesion),
 	}
 }
 
-// crearSesionRequest es el cuerpo de POST /api/sesion.
+// bloqueadoOFallaSesion centraliza el anti-fuerza bruta de los endpoints
+// públicos: reporta si la IP está bloqueada (429) y, si el código/token no
+// corresponde a una sesión vigente, registra el fallo (404). Retorna true
+// si la petición ya fue respondida y el handler debe cortar.
+func (h *Handler) bloqueadoOFallaSesion(c *gin.Context, clave string) bool {
+	ip := c.ClientIP()
+	if h.FB != nil {
+		if bloqueada, restante := h.FB.EstaBloqueada(ip); bloqueada {
+			c.Header("Retry-After", strconv.Itoa(int(restante.Seconds())+1))
+			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
+				"error": "demasiados intentos fallidos — espera unos minutos",
+			})
+			return true
+		}
+	}
+	if !shared.Sesiones.ExisteActiva(clave) {
+		if h.FB != nil {
+			h.FB.RegistrarFallo(ip)
+		}
+		c.JSON(http.StatusNotFound, gin.H{"error": "sesión inválida o expirada"})
+		return true
+	}
+	if h.FB != nil {
+		h.FB.RegistrarExito(ip)
+	}
+	return false
+}
+
+var planCoalescer = NewCoalescer[*shared.PlanMantenimiento]()
+
 type crearSesionRequest struct {
 	VehiculoID       string                 `json:"vehiculoId" binding:"required"`
 	DuracionSegundos int                    `json:"duracionSegundos"`
@@ -32,23 +81,24 @@ type crearSesionRequest struct {
 	Snapshot         map[string]interface{} `json:"snapshot,omitempty"`
 }
 
-// PlanHandler maneja GET /api/plan.
-// Recibe la configuración del vehículo como query params, busca en cache,
-// y si no existe investiga con IA, guarda en cache y devuelve el plan.
-//
-// Query params: marca, modelo, anio, trim, drivetrain, motorCodigo, transCodigo
-// Respuesta: {plan, desdeCache, tieneSwaps, requiereReview}
-func (h *Handler) PlanHandler(c *gin.Context) {
-	// Leer query params
-	marca := c.Query("marca")
-	modelo := c.Query("modelo")
-	anioStr := c.Query("anio")
-	drivetrain := normalizarDrivetrain(c.Query("drivetrain"))
-	motorCodigo := c.Query("motorCodigo")
-	transCodigo := c.Query("transCodigo")
-	trim := c.Query("trim")
+var (
+	combustiblesValidos = map[string]bool{
+		"": true, "gasolina": true, "diesel": true, "hibrido": true, "electrico": true, "gas": true,
+	}
+	transTiposValidos = map[string]bool{
+		"": true, "manual": true, "automatica": true, "cvt": true, "dct": true, "automatedManual": true,
+	}
+)
 
-	// Validar campos requeridos
+func (h *Handler) PlanHandler(c *gin.Context) {
+	marca := strings.TrimSpace(c.Query("marca"))
+	modelo := strings.TrimSpace(c.Query("modelo"))
+	anioStr := strings.TrimSpace(c.Query("anio"))
+	drivetrain := normalizarDrivetrain(c.Query("drivetrain"))
+	motorCodigo := strings.TrimSpace(c.Query("motorCodigo"))
+	transCodigo := strings.TrimSpace(c.Query("transCodigo"))
+	trim := strings.TrimSpace(c.Query("trim"))
+
 	if marca == "" || modelo == "" || anioStr == "" || drivetrain == "" || motorCodigo == "" || transCodigo == "" {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"error": "parámetros requeridos: marca, modelo, anio, drivetrain, motorCodigo, transCodigo",
@@ -56,44 +106,59 @@ func (h *Handler) PlanHandler(c *gin.Context) {
 		return
 	}
 
-	anio, err := strconv.Atoi(anioStr)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "anio debe ser un número entero"})
+	switch drivetrain {
+	case "FWD", "RWD", "AWD", "4WD":
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"error": "drivetrain inválido"})
 		return
 	}
 
+	anio, err := strconv.Atoi(anioStr)
+	if err != nil || anio < 1900 || anio > time.Now().Year()+2 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "anio inválido"})
+		return
+	}
+
+	combustible := strings.TrimSpace(c.Query("combustible"))
+	if !combustiblesValidos[combustible] {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "combustible inválido"})
+		return
+	}
+	transTipo := strings.TrimSpace(c.Query("transTipo"))
+	if !transTiposValidos[transTipo] {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "transTipo inválido"})
+		return
+	}
+	aspiracion := truncarStr(c.Query("aspiracion"), 32)
+	motorOriginal := strings.TrimSpace(c.Query("motorOriginal"))
+	transOriginal := strings.TrimSpace(c.Query("transOriginal"))
+
 	motorEsSwap := c.Query("motorEsSwap") == "true"
-	motorOriginal := c.Query("motorOriginal")
 	transEsSwap := c.Query("transEsSwap") == "true"
-	transOriginal := c.Query("transOriginal")
-	combustible := c.Query("combustible")
-	aspiracion := c.Query("aspiracion")
-	transTipo := c.Query("transTipo")
 
 	var cilindradaPtr *float64
-	if v, err := strconv.ParseFloat(c.Query("cilindrada"), 64); err == nil && v > 0 {
+	if v, err := strconv.ParseFloat(c.Query("cilindrada"), 64); err == nil && v > 0 && v <= 30 {
 		cilindradaPtr = &v
 	}
 	var cilindrosPtr *int
-	if v, err := strconv.Atoi(c.Query("cilindros")); err == nil && v > 0 {
+	if v, err := strconv.Atoi(c.Query("cilindros")); err == nil && v > 0 && v <= 24 {
 		cilindrosPtr = &v
 	}
 	var potenciaPtr *int
-	if v, err := strconv.Atoi(c.Query("potenciaHp")); err == nil && v > 0 {
+	if v, err := strconv.Atoi(c.Query("potenciaHp")); err == nil && v > 0 && v <= 5000 {
 		potenciaPtr = &v
 	}
 	var torquePtr *int
-	if v, err := strconv.Atoi(c.Query("torqueNm")); err == nil && v > 0 {
+	if v, err := strconv.Atoi(c.Query("torqueNm")); err == nil && v > 0 && v <= 20000 {
 		torquePtr = &v
 	}
 	var marchasPtr *int
-	if v, err := strconv.Atoi(c.Query("transMarchas")); err == nil && v > 0 {
+	if v, err := strconv.Atoi(c.Query("transMarchas")); err == nil && v > 0 && v <= 24 {
 		marchasPtr = &v
 	}
 
 	tieneSwaps := motorEsSwap || transEsSwap
 
-	// Construir configuración del vehículo
 	config := shared.ConfigVehiculo{
 		Marca:         marca,
 		Modelo:        modelo,
@@ -116,9 +181,8 @@ func (h *Handler) PlanHandler(c *gin.Context) {
 		TransMarchas:  marchasPtr,
 	}
 
-	// 1. Buscar en cache
 	if plan := h.Cache.Get(config); plan != nil {
-		log.Printf("[handler] plan servido desde cache para %s %s %d (swaps: %t)", marca, modelo, anio, tieneSwaps)
+		log.Printf("[audit] plan origin=cache swaps=%t sesiones_activas=%d", tieneSwaps, shared.Sesiones.ContarActivas())
 		c.JSON(http.StatusOK, shared.RespuestaPlan{
 			Plan:           plan,
 			DesdeCache:     true,
@@ -128,41 +192,43 @@ func (h *Handler) PlanHandler(c *gin.Context) {
 		return
 	}
 
-	// 2. Investigar con IA (o fallback si no hay API key / falla Gemini)
-	plan, esFallback, err := InvestigarPlan(config)
+	ctx := c.Request.Context()
+	type planResultado struct {
+		plan       *shared.PlanMantenimiento
+		esFallback bool
+	}
+	_ = planResultado{}
+
+	clave := generarClave(config)
+	var esFallback bool
+	plan, err := planCoalescer.Do(clave, func() (*shared.PlanMantenimiento, error) {
+		p, fb, err := InvestigarPlanCtx(ctx, config)
+		esFallback = fb
+		if err != nil {
+			return nil, err
+		}
+		if !fb {
+			h.Cache.Set(config, p)
+			log.Printf("[audit] plan origin=gemini items=%d swaps=%t sesiones_activas=%d", len(p.Items), tieneSwaps, shared.Sesiones.ContarActivas())
+		} else {
+			log.Printf("[audit] plan origin=fallback swaps=%t sesiones_activas=%d", tieneSwaps, shared.Sesiones.ContarActivas())
+		}
+		return p, nil
+	})
 	if err != nil {
 		log.Printf("[handler] error investigando plan: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "error generando plan de mantenimiento"})
 		return
 	}
 
-	// 3. Guardar en cache SOLO planes investigados: un fallback producto de
-	// un fallo transitorio de Gemini (429, timeout, red) no debe quedar
-	// cacheado hasta reiniciar el proceso — la próxima solicitud reintenta.
-	if !esFallback {
-		h.Cache.Set(config, plan)
-		log.Printf("[handler] plan generado y cacheado para %s %s %d (%d ítems, swaps: %t)", marca, modelo, anio, len(plan.Items), tieneSwaps)
-	} else {
-		log.Printf("[handler] plan de fallback (no cacheado) para %s %s %d (swaps: %t)", marca, modelo, anio, tieneSwaps)
-	}
-
-	// 4. El plan de fallback requiere revisión — se calcula por procedencia
-	// real, no por la presencia de la API key (que puede fallar a mitad).
-	requiereReview := esFallback
-
 	c.JSON(http.StatusOK, shared.RespuestaPlan{
 		Plan:           plan,
 		DesdeCache:     false,
 		TieneSwaps:     tieneSwaps,
-		RequiereReview: requiereReview,
+		RequiereReview: esFallback,
 	})
 }
 
-// normalizarDrivetrain lleva el drivetrain al vocabulario canónico del
-// contrato (FWD|RWD|AWD|4WD, ver shared.ConfigVehiculo). La app nueva envía
-// las etiquetas, pero versiones instaladas pueden enviar el nombre del enum
-// Dart en minúsculas ('fwd', 'awd', 'fourWd') — sin esto, el fallback omite
-// diferencial y transfer case en AWD/4WD y el prompt de IA se degrada.
 func normalizarDrivetrain(s string) string {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "fwd":
@@ -177,39 +243,72 @@ func normalizarDrivetrain(s string) string {
 	return s
 }
 
-// CrearSesionHandler maneja POST /api/sesion.
-// Crea una sesión con código único y la registra en memoria.
-//
-// Body: {vehiculoId, duracionSegundos, deviceId, snapshot}
-// Respuesta: {codigo, expiraEn}
 func (h *Handler) CrearSesionHandler(c *gin.Context) {
+	cuentaAuth, hayCuenta := cuentas.DesdeContext(c)
+	if !hayCuenta {
+		c.JSON(http.StatusUnauthorized, gin.H{
+			"error": "sesión de cuenta requerida",
+			"code":  "AUTH_REQUIRED",
+		})
+		return
+	}
+
 	var req crearSesionRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "body inválido: " + err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "solicitud inválida"})
 		return
 	}
-	// Cap de higiene: vehiculoId viaja en body, no en query params —
-	// CapsMiddleware no lo cubre.
-	if len(req.VehiculoID) > 64 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "vehiculoId excede 64 caracteres"})
+	if len(req.VehiculoID) > 64 || strings.TrimSpace(req.VehiculoID) == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "vehiculoId inválido"})
+		return
+	}
+	if len(req.DeviceID) > 64 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "deviceId excede 64 caracteres"})
 		return
 	}
 
-	// Duración por defecto: 24 horas para facilitar el flujo asíncrono con el taller
+	if req.DuracionSegundos < 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "duracionSegundos no puede ser negativa"})
+		return
+	}
 	duracion := 24 * time.Hour
 	if req.DuracionSegundos > 0 {
-		duracion = time.Duration(req.DuracionSegundos) * time.Second
+		d := time.Duration(req.DuracionSegundos) * time.Second
+		if d > maxDuracionSesion {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "duracionSegundos excede el máximo permitido de 7 días"})
+			return
+		}
+		if d < minDuracionSesion {
+			d = minDuracionSesion
+		}
+		duracion = d
 	}
 
-	// Generar código único legible (6 caracteres, ej: A7F9K2)
-	codigo := shared.Sesiones.GenerarCodigoUnico()
-
-	// Registrar sesión en memoria
-	sesion := shared.Sesiones.Crear(codigo, req.VehiculoID, duracion, req.Snapshot)
-	if req.DeviceID != "" {
-		shared.Sesiones.AsignarDueno(codigo, req.DeviceID)
+	sesion, err := shared.Sesiones.CrearParaCuenta(
+		"",
+		req.VehiculoID,
+		cuentaAuth.ID,
+		cuentaAuth.Entitlements.MaxSesionesActivas,
+		req.DeviceID,
+		duracion,
+		req.Snapshot,
+	)
+	if err != nil {
+		if errors.Is(err, shared.ErrCupoSesionesExcedido) {
+			c.JSON(http.StatusForbidden, gin.H{
+				"error":              "Alcanzaste el límite de sesiones activas de tu plan Gratis. Pasa a CarMain Plus para compartir sin límites.",
+				"code":               "QUOTA_EXCEEDED",
+				"plan":               cuentaAuth.Plan,
+				"maxSesionesActivas": cuentaAuth.Entitlements.MaxSesionesActivas,
+			})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "no se pudo crear la sesión"})
+		return
 	}
-	log.Printf("[handler] sesión creada: codigo=%s vehiculo=%s duracion=%v", codigo, req.VehiculoID, duracion)
+
+	log.Printf("[handler] sesión creada: codigo=%s cuenta=%s duracion=%v",
+		enmascararClave(sesion.Codigo), seguridad.SanitizeLog(cuentaAuth.ID), duracion)
 
 	c.JSON(http.StatusCreated, gin.H{
 		"codigo":     sesion.Codigo,
@@ -220,36 +319,49 @@ func (h *Handler) CrearSesionHandler(c *gin.Context) {
 
 func enmascararClave(clave string) string {
 	if len(clave) > 8 {
-		return clave[:4] + "..." + clave[len(clave)-4:]
+		return "***" + clave[len(clave)-4:]
 	}
-	return clave
+	return "***"
 }
 
-// RevocarSesionHandler maneja DELETE /api/sesion/:codigo.
-// Marca la sesión como inactiva.
 func (h *Handler) RevocarSesionHandler(c *gin.Context) {
+	cuentaAuth, hayCuenta := cuentas.DesdeContext(c)
+	if !hayCuenta {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "sesión de cuenta requerida", "code": "AUTH_REQUIRED"})
+		return
+	}
+
 	codigo := c.Param("codigo")
 	if codigo == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "código de sesión requerido"})
 		return
 	}
 
-	if !shared.Sesiones.Revocar(codigo) {
+	codigoCanonico, encontrada, autorizada := shared.Sesiones.RevocarPorCuenta(codigo, cuentaAuth.ID)
+	if !encontrada {
 		c.JSON(http.StatusNotFound, gin.H{"error": "sesión no encontrada"})
 		return
 	}
+	if !autorizada {
+		c.JSON(http.StatusForbidden, gin.H{"error": "no autorizado para revocar esta sesión"})
+		return
+	}
 
-	log.Printf("[handler] sesión revocada: %s", enmascararClave(codigo))
+	relay.CerrarSesion(codigoCanonico)
+	log.Printf("[handler] sesión revocada: %s", enmascararClave(codigoCanonico))
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
-// ObtenerSesionPublicaHandler maneja GET /api/sesion/:codigo.
-// Permite a la interfaz web del mecánico consultar el snapshot del vehículo sin requerir API key.
-// Acepta tanto el código corto como el token largo.
+// ObtenerSesionPublicaHandler maneja GET /api/sesion/:codigo para la Web del Mecánico.
+// Nunca expone tokenLargo cuando se consulta desde fuera.
 func (h *Handler) ObtenerSesionPublicaHandler(c *gin.Context) {
 	codigo := c.Param("codigo")
 	if codigo == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "código de sesión requerido"})
+		return
+	}
+
+	if h.bloqueadoOFallaSesion(c, codigo) {
 		return
 	}
 
@@ -265,7 +377,6 @@ func (h *Handler) ObtenerSesionPublicaHandler(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{
 		"codigo":       sesion.Codigo,
-		"tokenLargo":   sesion.TokenLargo,
 		"vehiculoId":   sesion.VehiculoID,
 		"activa":       sesion.Activa,
 		"creadaEn":     sesion.CreadaEn,
@@ -275,8 +386,6 @@ func (h *Handler) ObtenerSesionPublicaHandler(c *gin.Context) {
 	})
 }
 
-// EnviarPropuestaMecanicoHandler maneja POST /api/sesion/:codigo/propuesta.
-// La web del mecánico deposita la propuesta de mantenimiento en el buzón store-and-forward.
 func (h *Handler) EnviarPropuestaMecanicoHandler(c *gin.Context) {
 	codigo := c.Param("codigo")
 	if codigo == "" {
@@ -284,48 +393,123 @@ func (h *Handler) EnviarPropuestaMecanicoHandler(c *gin.Context) {
 		return
 	}
 
-	// Límite de tamaño: máx. 64 KB para evitar abusos
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64*1024)
-
-	var propuesta map[string]interface{}
-	if err := c.ShouldBindJSON(&propuesta); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "propuesta inválida: " + err.Error()})
+	// Anti-fuerza bruta antes de leer el body: un buzón lleno NO cuenta
+	// como fallo (ExisteActiva valida la sesión, no el depósito).
+	if h.bloqueadoOFallaSesion(c, codigo) {
 		return
 	}
 
-	propuesta["recibidaEn"] = time.Now().UTC().Format(time.RFC3339)
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64*1024)
 
-	guardado, yaExistia := shared.Sesiones.GuardarPropuesta(codigo, propuesta)
+	var p shared.PropuestaV1
+	dec := json.NewDecoder(c.Request.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&p); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "formato de propuesta inválido"})
+		return
+	}
+
+	if err := validarPropuestaV1(&p); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	p.RecibidaEn = time.Now().UTC()
+	if p.Moneda == "" {
+		p.Moneda = "COP"
+	}
+
+	// Serializar a mapa limpio para el buzón/relay conservando schema exacto.
+	raw, err := json.Marshal(p)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "no se pudo procesar la propuesta"})
+		return
+	}
+	var propuestaMap map[string]interface{}
+	_ = json.Unmarshal(raw, &propuestaMap)
+
+	guardado, yaExistia := shared.Sesiones.GuardarPropuesta(codigo, propuestaMap)
 	if !guardado {
 		c.JSON(http.StatusNotFound, gin.H{"error": "sesión inválida, inactiva o buzón lleno"})
 		return
 	}
 
 	if yaExistia {
-		log.Printf("[handler] propuesta duplicada ignorada (idempotencia) para sesión %s", enmascararClave(codigo))
+		log.Printf("[handler] propuesta duplicada ignorada para sesión %s", enmascararClave(codigo))
 		c.JSON(http.StatusOK, gin.H{"ok": true, "duplicado": true, "mensaje": "propuesta ya registrada"})
 		return
 	}
 
-	// Notificar al dueño si está conectado al relay WebSocket
-	relay.NotificarDueno(codigo, "propuesta_mecanico", propuesta)
+	relay.NotificarDueno(codigo, "propuesta_mecanico", propuestaMap)
 
 	log.Printf("[handler] propuesta guardada en buzón para sesión %s", enmascararClave(codigo))
 	c.JSON(http.StatusCreated, gin.H{"ok": true, "mensaje": "propuesta guardada exitosamente"})
 }
 
-// ObtenerPropuestasPendientesHandler maneja GET /api/sesion/:codigo/propuestas.
-// La app del dueño recupera las propuestas acumuladas en el buzón.
+func validarPropuestaV1(p *shared.PropuestaV1) error {
+	p.ID = strings.TrimSpace(p.ID)
+	if p.ID == "" || len(p.ID) > 64 {
+		return errors.New("id de propuesta inválido")
+	}
+	if p.Kilometraje < 0 || p.Kilometraje > 5000000 {
+		return errors.New("kilometraje fuera de rango")
+	}
+	p.Fecha = strings.TrimSpace(p.Fecha)
+	if len(p.Fecha) > 32 {
+		return errors.New("fecha inválida")
+	}
+	if p.Costo != nil && (*p.Costo < 0 || *p.Costo > 999999999) {
+		return errors.New("costo fuera de rango")
+	}
+	if len(p.Notas) > 2000 {
+		return errors.New("notas exceden el límite de 2000 caracteres")
+	}
+	if p.Mecanico != nil {
+		p.Mecanico.Taller = truncarStr(p.Mecanico.Taller, 120)
+		p.Mecanico.Nombre = truncarStr(p.Mecanico.Nombre, 120)
+	}
+	if len(p.ItemsRealizados) == 0 || len(p.ItemsRealizados) > 50 {
+		return errors.New("itemsRealizados debe contener entre 1 y 50 ítems")
+	}
+	for i := range p.ItemsRealizados {
+		it := &p.ItemsRealizados[i]
+		it.Descripcion = truncarStr(it.Descripcion, 240)
+		if it.Descripcion == "" {
+			return errors.New("cada ítem realizado requiere descripción")
+		}
+		if !categoriasPlanValidas[it.Categoria] {
+			it.Categoria = "inspeccion"
+		}
+		if !componentesPlanValidos[it.ComponenteAplica] {
+			it.ComponenteAplica = "otro"
+		}
+	}
+	if len(p.Adjuntos) > 10 {
+		return errors.New("máximo 10 adjuntos por propuesta")
+	}
+	return nil
+}
+
 func (h *Handler) ObtenerPropuestasPendientesHandler(c *gin.Context) {
+	cuentaAuth, hayCuenta := cuentas.DesdeContext(c)
+	if !hayCuenta {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "sesión de cuenta requerida", "code": "AUTH_REQUIRED"})
+		return
+	}
+
 	codigo := c.Param("codigo")
 	if codigo == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "código de sesión requerido"})
 		return
 	}
 
-	propuestas, ok := shared.Sesiones.ObtenerPropuestas(codigo)
+	propuestas, ok, autorizada := shared.Sesiones.ObtenerPropuestasPorCuenta(codigo, cuentaAuth.ID)
 	if !ok {
 		c.JSON(http.StatusNotFound, gin.H{"error": "sesión no encontrada o expirada"})
+		return
+	}
+	if !autorizada {
+		c.JSON(http.StatusForbidden, gin.H{"error": "no autorizado para consultar esta sesión"})
 		return
 	}
 
@@ -335,20 +519,29 @@ func (h *Handler) ObtenerPropuestasPendientesHandler(c *gin.Context) {
 	})
 }
 
-// ConfirmarPropuestasHandler maneja POST /api/sesion/:codigo/confirmar.
-// La app del dueño confirma que integró las propuestas y limpia el buzón.
 func (h *Handler) ConfirmarPropuestasHandler(c *gin.Context) {
+	cuentaAuth, hayCuenta := cuentas.DesdeContext(c)
+	if !hayCuenta {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "sesión de cuenta requerida", "code": "AUTH_REQUIRED"})
+		return
+	}
+
 	codigo := c.Param("codigo")
 	if codigo == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "código de sesión requerido"})
 		return
 	}
 
-	if !shared.Sesiones.ConfirmarPropuestas(codigo) {
+	ok, autorizada := shared.Sesiones.ConfirmarPropuestasPorCuenta(codigo, cuentaAuth.ID)
+	if !ok {
 		c.JSON(http.StatusNotFound, gin.H{"error": "sesión no encontrada o inactiva"})
 		return
 	}
+	if !autorizada {
+		c.JSON(http.StatusForbidden, gin.H{"error": "no autorizado para confirmar esta sesión"})
+		return
+	}
 
-	log.Printf("[handler] propuestas confirmadas y buzón vaciado para sesión %s", codigo)
+	log.Printf("[handler] propuestas confirmadas y buzón vaciado para sesión %s", enmascararClave(codigo))
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }

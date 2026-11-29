@@ -66,5 +66,9 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>CarMain usa la cámara para tomar fotografías de facturas y mantenimientos de tus vehículos.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>CarMain accede a tu galería para adjuntar recibos y fotos de mantenimientos.</string>
 </dict>
 </plist>

@@ -5,10 +5,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../data/vehiculo_repository.dart';
+import '../models/plan_suscripcion.dart';
 import '../models/snapshot_mecanico.dart';
 import '../models/vehiculo.dart';
 import '../providers/providers.dart';
 import '../providers/sesiones_providers.dart';
+import '../providers/suscripcion_providers.dart';
+import '../screens/planes/cuenta_auth_sheet.dart';
+import '../screens/planes/planes_screen.dart';
 import '../theme/ios_theme.dart';
 import '../utils/formato.dart';
 import 'ios_components.dart';
@@ -36,11 +41,13 @@ class CompartirVehiculoSheet extends ConsumerStatefulWidget {
 
 class _CompartirVehiculoSheetState extends ConsumerState<CompartirVehiculoSheet> {
   Duration _duracion = const Duration(hours: 24);
+  bool _incluirPlaca = false;
   bool _incluirVin = false;
   bool _incluirNotas = false;
   bool _incluirHistorial = true;
 
   bool _generando = false;
+  bool _esErrorCupo = false;
   String? _error;
   ({String codigo, String? tokenLargo, DateTime expiraEn})? _sesionGenerada;
 
@@ -49,13 +56,27 @@ class _CompartirVehiculoSheetState extends ConsumerState<CompartirVehiculoSheet>
     return '$base/m?s=$token';
   }
 
+  Future<String> _obtenerDeviceId() async {
+    const key = 'carmain_dueno_device_id';
+    final prefs = ref.read(sharedPreferencesProvider);
+    final existente = prefs?.getString(key);
+    if (existente != null && existente.isNotEmpty) return existente;
+    final nuevo = 'dueno_${VehiculoRepository.newId()}';
+    if (prefs != null) {
+      await prefs.setString(key, nuevo);
+    }
+    return nuevo;
+  }
+
   Future<void> _generarEnlace() async {
     setState(() {
       _generando = true;
+      _esErrorCupo = false;
       _error = null;
     });
 
     try {
+      final deviceId = await _obtenerDeviceId();
       final plan = await ref.read(planProvider(widget.vehiculo.id).future);
       final registros =
           await ref.read(registrosProvider(widget.vehiculo.id).future);
@@ -64,6 +85,7 @@ class _CompartirVehiculoSheetState extends ConsumerState<CompartirVehiculoSheet>
         vehiculo: widget.vehiculo,
         plan: plan,
         registros: registros,
+        incluirPlaca: _incluirPlaca,
         incluirVin: _incluirVin,
         incluirNotasUso: _incluirNotas,
         incluirHistorial: _incluirHistorial,
@@ -74,7 +96,7 @@ class _CompartirVehiculoSheetState extends ConsumerState<CompartirVehiculoSheet>
         vehiculoId: widget.vehiculo.id,
         duracion: _duracion,
         snapshot: snapshot,
-        deviceId: 'app-dueno',
+        deviceId: deviceId,
       );
 
       final repo = ref.read(repositoryProvider);
@@ -82,7 +104,7 @@ class _CompartirVehiculoSheetState extends ConsumerState<CompartirVehiculoSheet>
         codigo: res.codigo,
         tokenLargo: res.tokenLargo,
         vehiculoId: widget.vehiculo.id,
-        duenoDeviceId: 'app-dueno',
+        duenoDeviceId: deviceId,
         expiresAt: res.expiraEn,
       );
 
@@ -94,9 +116,18 @@ class _CompartirVehiculoSheetState extends ConsumerState<CompartirVehiculoSheet>
           _generando = false;
         });
       }
+    } on QuotaExceededException catch (e) {
+      if (mounted) {
+        setState(() {
+          _esErrorCupo = true;
+          _error = e.mensaje;
+          _generando = false;
+        });
+      }
     } catch (e) {
       if (mounted) {
         setState(() {
+          _esErrorCupo = false;
           _error = 'No se pudo conectar con el servidor: $e';
           _generando = false;
         });
@@ -109,6 +140,7 @@ class _CompartirVehiculoSheetState extends ConsumerState<CompartirVehiculoSheet>
     final theme = Theme.of(context);
     final cm = context.cmColors;
     final serverUrl = ref.watch(servidorUrlProvider);
+    final authToken = ref.watch(authTokenProvider);
     final sesionesAsync = ref.watch(sesionesActivasProvider(widget.vehiculo.id));
 
     return DraggableScrollableSheet(
@@ -162,6 +194,45 @@ class _CompartirVehiculoSheetState extends ConsumerState<CompartirVehiculoSheet>
               const SizedBox(height: 22),
               const IosHairlineDivider(),
               const SizedBox(height: 18),
+            ] else if (authToken == null) ...[
+              IosGroupedCard(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(CupertinoIcons.lock_shield, color: cm.accent, size: 20),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Inicia sesión para compartir con el taller',
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Las sesiones seguras para el mecánico se asocian a tu cuenta para proteger tus datos y controlar accesos activos.',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: cm.textSecondary,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    FilledButton.icon(
+                      onPressed: () => CuentaAuthSheet.mostrar(context),
+                      icon: const Icon(CupertinoIcons.person_crop_circle, size: 18),
+                      label: const Text('Iniciar sesión'),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 22),
+              const IosHairlineDivider(),
+              const SizedBox(height: 18),
             ] else ...[
               _buildConfiguracionPrivacidad(context),
               const SizedBox(height: 20),
@@ -169,9 +240,30 @@ class _CompartirVehiculoSheetState extends ConsumerState<CompartirVehiculoSheet>
                 IosGroupedCard(
                   borderColor: cm.statusVencido.withValues(alpha: 0.4),
                   padding: const EdgeInsets.all(12),
-                  child: Text(
-                    _error!,
-                    style: TextStyle(color: cm.statusVencido, fontSize: 13),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _error!,
+                        style: TextStyle(color: cm.statusVencido, fontSize: 13),
+                      ),
+                      if (_esErrorCupo) ...[
+                        const SizedBox(height: 8),
+                        TextButton(
+                          onPressed: () {
+                            Navigator.of(context).pop();
+                            Navigator.of(context).push(
+                              CupertinoPageRoute(
+                                builder: (_) => PlanesScreen(
+                                  mensajeMotivoLimite: _error,
+                                ),
+                              ),
+                            );
+                          },
+                          child: const Text('Ver CarMain Plus'),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
                 const SizedBox(height: 14),
@@ -301,6 +393,15 @@ class _CompartirVehiculoSheetState extends ConsumerState<CompartirVehiculoSheet>
                     'Permite al mecánico ver fechas y mantenimientos anteriores'),
                 value: _incluirHistorial,
                 onChanged: (v) => setState(() => _incluirHistorial = v),
+              ),
+              const IosHairlineDivider(indent: 14),
+              SwitchListTile.adaptive(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+                title: const Text('Incluir placa'),
+                subtitle: const Text(
+                    'Identifica el vehículo ante tránsito y aseguradoras'),
+                value: _incluirPlaca,
+                onChanged: (v) => setState(() => _incluirPlaca = v),
               ),
               const IosHairlineDivider(indent: 14),
               SwitchListTile.adaptive(

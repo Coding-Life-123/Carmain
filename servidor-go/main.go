@@ -1,35 +1,93 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"log"
+	"net/http"
 	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
 
 	"github.com/carmain/servidor-go/biblioteca"
+	"github.com/carmain/servidor-go/cuentas"
+	"github.com/carmain/servidor-go/shared"
+	"github.com/gin-gonic/gin"
 	"github.com/joho/godotenv"
 )
 
 func main() {
-	// Cargar variables de entorno desde .env si existe
 	if err := godotenv.Load(); err != nil {
 		log.Println("[main] no se pudo cargar .env, usando variables de entorno del sistema")
 	}
 
-	// API_KEY activa la autenticación por shared secret (header X-Api-Key
-	// en la app). Vacía = modo LAN sin auth, todo funciona como siempre.
-	// Nunca loguear el valor.
-	apiKey := os.Getenv("API_KEY")
+	if strings.TrimSpace(os.Getenv("GIN_MODE")) == "" {
+		gin.SetMode(gin.ReleaseMode)
+	}
 
-	r := nuevoRouter(apiKey, rateLimitProduccion())
+	apiKey := strings.TrimSpace(os.Getenv("API_KEY"))
+	if apiKey == "" && os.Getenv("ALLOW_INSECURE_NO_API_KEY") != "true" {
+		log.Fatal("[main] API_KEY obligatoria (configúrala en .env o fija ALLOW_INSECURE_NO_API_KEY=true solo en LAN dev)")
+	}
 
-	// Determinar puerto (default 8080)
-	port := os.Getenv("PORT")
+	rutaCuentas := strings.TrimSpace(os.Getenv("CUENTAS_DB_PATH"))
+	if rutaCuentas == "" {
+		rutaCuentas = "data/cuentas.json"
+	}
+	store, err := cuentas.NewStore(rutaCuentas)
+	if err != nil {
+		log.Fatalf("[main] error inicializando almacén de cuentas (%s): %v", rutaCuentas, err)
+	}
+
+	r := nuevoRouterConCuentas(apiKey, rateLimitProduccion(), store)
+
+	bindAddr := strings.TrimSpace(os.Getenv("BIND_ADDR"))
+	if bindAddr == "" {
+		bindAddr = "127.0.0.1"
+	}
+	port := strings.TrimSpace(os.Getenv("PORT"))
 	if port == "" {
 		port = "8080"
 	}
+	addr := bindAddr + ":" + port
 
-	log.Printf("[main] servidor escuchando en :%s (auth por API key: %v, claves Gemini: %d)",
-		port, apiKey != "", biblioteca.GeminiCantidadClaves())
-	if err := r.Run(":" + port); err != nil {
-		log.Fatalf("[main] error al iniciar servidor: %v", err)
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           r,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      90 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 16,
 	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	// Telemetría mínima (S-03): resumen periódico en el log para detectar
+	// anomalías (pico de sesiones activas, crecimiento inesperado de cuentas).
+	go func() {
+		ticker := time.NewTicker(6 * time.Hour)
+		defer ticker.Stop()
+		for range ticker.C {
+			log.Printf("[telemetria] sesiones_taller_activas=%d cuentas=%d",
+				shared.Sesiones.ContarActivas(), store.ContarCuentas())
+		}
+	}()
+
+	go func() {
+		log.Printf("[main] servidor escuchando en %s (auth API_KEY: %v, claves Gemini: %d)",
+			addr, apiKey != "", biblioteca.GeminiCantidadClaves())
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("[main] error al iniciar servidor: %v", err)
+		}
+	}()
+
+	<-ctx.Done()
+	log.Println("[main] apagando servidor ordenadamente...")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(shutdownCtx)
 }

@@ -13,8 +13,28 @@ EnvironmentFile=/opt/carmain/.env
 ExecStart=/opt/carmain/carmain-server
 Restart=always
 RestartSec=5
+# ── Hardening (S-34): el servicio solo necesita red + su binario + data/ ──
 NoNewPrivileges=true
 PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+# data/cuentas.json es lo único que el proceso escribe.
+ReadWritePaths=/opt/carmain/data
+# Techo de recursos: complementa los límites de la app (S-26) y evita
+# que un pico de RAM afecte al resto del VPS.
+MemoryMax=512M
 
 [Install]
 WantedBy=multi-user.target
