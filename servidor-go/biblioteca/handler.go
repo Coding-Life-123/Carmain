@@ -3,6 +3,7 @@ package biblioteca
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"strconv"
@@ -91,6 +92,11 @@ var (
 )
 
 func (h *Handler) PlanHandler(c *gin.Context) {
+	tipoVehiculo := normalizarTipoVehiculo(c.Query("tipoVehiculo"))
+	if tipoVehiculo == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "tipoVehiculo inválido"})
+		return
+	}
 	marca := strings.TrimSpace(c.Query("marca"))
 	modelo := strings.TrimSpace(c.Query("modelo"))
 	anioStr := strings.TrimSpace(c.Query("anio"))
@@ -107,7 +113,7 @@ func (h *Handler) PlanHandler(c *gin.Context) {
 	}
 
 	switch drivetrain {
-	case "FWD", "RWD", "AWD", "4WD":
+	case "FWD", "RWD", "AWD", "4WD", "CADENA", "CORREA", "CARDAN":
 	default:
 		c.JSON(http.StatusBadRequest, gin.H{"error": "drivetrain inválido"})
 		return
@@ -160,6 +166,7 @@ func (h *Handler) PlanHandler(c *gin.Context) {
 	tieneSwaps := motorEsSwap || transEsSwap
 
 	config := shared.ConfigVehiculo{
+		TipoVehiculo:  tipoVehiculo,
 		Marca:         marca,
 		Modelo:        modelo,
 		Anio:          anio,
@@ -229,6 +236,16 @@ func (h *Handler) PlanHandler(c *gin.Context) {
 	})
 }
 
+func normalizarTipoVehiculo(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "automovil", "automóvil", "auto", "carro", "camioneta":
+		return "automovil"
+	case "motocicleta", "moto":
+		return "motocicleta"
+	}
+	return ""
+}
+
 func normalizarDrivetrain(s string) string {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "fwd":
@@ -239,6 +256,12 @@ func normalizarDrivetrain(s string) string {
 		return "AWD"
 	case "4wd", "fourwd":
 		return "4WD"
+	case "cadena", "chain":
+		return "CADENA"
+	case "correa", "belt":
+		return "CORREA"
+	case "cardan", "cardán", "shaft":
+		return "CARDAN"
 	}
 	return s
 }
@@ -387,6 +410,83 @@ func (h *Handler) ObtenerSesionPublicaHandler(c *gin.Context) {
 		// aceptada o rechazada al reabrir el enlace.
 		"respuesta": sesion.Respuesta,
 	})
+}
+
+// EventosSesionPublicaHandler emite eventos SSE en tiempo real para que la
+// Web del Mecánico cierre el acceso al instante cuando el dueño revoca la sesión.
+func (h *Handler) EventosSesionPublicaHandler(c *gin.Context) {
+	codigo := c.Param("codigo")
+	if codigo == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "código de sesión requerido"})
+		return
+	}
+
+	if h.bloqueadoOFallaSesion(c, codigo) {
+		return
+	}
+
+	codigoCanonico, expiraEn, chRevocacion, cancelar, ok := shared.Sesiones.SuscribirRevocacion(codigo)
+	if !ok {
+		c.JSON(http.StatusNotFound, gin.H{"error": "sesión inválida o expirada"})
+		return
+	}
+	defer cancelar()
+
+	c.Header("Content-Type", "text/event-stream; charset=utf-8")
+	c.Header("Cache-Control", "no-cache, no-store, must-revalidate")
+	c.Header("X-Accel-Buffering", "no")
+	c.Header("Referrer-Policy", "no-referrer")
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Status(http.StatusOK)
+
+	rc := http.NewResponseController(c.Writer)
+	escribir := func(payload string) bool {
+		_ = rc.SetWriteDeadline(time.Now().Add(45 * time.Second))
+		if _, err := fmt.Fprint(c.Writer, payload); err != nil {
+			return false
+		}
+		if err := rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			return false
+		}
+		return true
+	}
+
+	if !escribir("event: activa\ndata: {\"activa\":true}\n\n") {
+		return
+	}
+
+	restante := time.Until(expiraEn)
+	if restante < time.Millisecond {
+		escribir("event: expirada\ndata: {\"activa\":false}\n\n")
+		return
+	}
+
+	expiraTimer := time.NewTimer(restante)
+	defer expiraTimer.Stop()
+	keepalive := time.NewTicker(25 * time.Second)
+	defer keepalive.Stop()
+
+	ctx := c.Request.Context()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-chRevocacion:
+			escribir("event: revocada\ndata: {\"activa\":false}\n\n")
+			return
+		case <-expiraTimer.C:
+			escribir("event: expirada\ndata: {\"activa\":false}\n\n")
+			return
+		case <-keepalive.C:
+			if !shared.Sesiones.ExisteActiva(codigoCanonico) {
+				escribir("event: revocada\ndata: {\"activa\":false}\n\n")
+				return
+			}
+			if !escribir(": keepalive\n\n") {
+				return
+			}
+		}
+	}
 }
 
 // ResponderPropuestaHandler maneja POST /api/sesion/:codigo/respuesta (M-8).

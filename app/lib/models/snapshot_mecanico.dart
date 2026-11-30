@@ -21,6 +21,7 @@ class SnapshotMecanico {
       'schema': 1,
       'generadoEn': DateTime.now().toUtc().toIso8601String(),
       'vehiculo': {
+        'tipoVehiculo': vehiculo.tipoVehiculo.name,
         'marca': vehiculo.marca,
         'modelo': vehiculo.modelo,
         'anio': vehiculo.anio,
@@ -29,7 +30,7 @@ class SnapshotMecanico {
         // y aseguradoras): opt-in explícito, igual que el VIN (S-10).
         'placa': incluirPlaca ? vehiculo.placa : null,
         'vin': incluirVin ? vehiculo.vin : null,
-        'drivetrain': vehiculo.drivetrain.name.toUpperCase(),
+        'drivetrain': vehiculo.drivetrain.label,
         'kilometrajeActual': vehiculo.kilometrajeActual,
         'tipoUso': vehiculo.tipoUso.name,
         'notasUso': incluirNotasUso ? vehiculo.notasUso : null,

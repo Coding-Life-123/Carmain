@@ -334,6 +334,7 @@ class _ApiClientFake extends ApiClient {
 
   @override
   Future<SugerenciasMotorizacion?> buscarMotorizacion({
+    TipoVehiculo tipoVehiculo = TipoVehiculo.automovil,
     required String marca,
     required String modelo,
     required int anio,

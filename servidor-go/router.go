@@ -97,6 +97,7 @@ func nuevoRouterConCuentas(apiKey string, rl *seguridad.RateLimiter, store *cuen
 
 	// Endpoints públicos de la sesión para la Web del Mecánico
 	r.GET("/api/sesion/:codigo", rlSesion.Middleware(), h.ObtenerSesionPublicaHandler)
+	r.GET("/api/sesion/:codigo/eventos", rlSesion.Middleware(), h.EventosSesionPublicaHandler)
 	r.POST("/api/sesion/:codigo/propuesta", rlSesion.Middleware(), h.EnviarPropuestaMecanicoHandler)
 
 	// Web del Mecánico

@@ -14,13 +14,15 @@ var ErrCupoSesionesExcedido = errors.New("límite de sesiones activas alcanzado"
 // ManejadorSesiones gestiona las sesiones de relay en memoria.
 // Es thread-safe: todas las operaciones están protegidas por un RWMutex.
 type ManejadorSesiones struct {
-	sesiones map[string]*SesionRelay // indexado tanto por codigo corto como por token largo
-	mu       sync.RWMutex
+	sesiones     map[string]*SesionRelay // indexado tanto por codigo corto como por token largo
+	suscriptores map[string]map[chan struct{}]struct{}
+	mu           sync.RWMutex
 }
 
 // Sesiones es la instancia global del manejador de sesiones.
 var Sesiones = &ManejadorSesiones{
-	sesiones: make(map[string]*SesionRelay),
+	sesiones:     make(map[string]*SesionRelay),
+	suscriptores: make(map[string]map[chan struct{}]struct{}),
 }
 
 const charsCodigo = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
@@ -230,6 +232,59 @@ func (m *ManejadorSesiones) ContarActivas() int {
 	return len(vistas)
 }
 
+func (m *ManejadorSesiones) notificarRevocacionLocked(codigo string) {
+	if codigo == "" || m.suscriptores == nil {
+		return
+	}
+	subs, ok := m.suscriptores[codigo]
+	if !ok {
+		return
+	}
+	delete(m.suscriptores, codigo)
+	for ch := range subs {
+		close(ch)
+	}
+}
+
+// SuscribirRevocacion registra un observador para saber al instante cuando una
+// sesión es revocada mientras está abierta en la web del mecánico.
+func (m *ManejadorSesiones) SuscribirRevocacion(clave string) (string, time.Time, <-chan struct{}, func(), bool) {
+	ahora := time.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	s, ok := m.sesiones[clave]
+	if !ok || !s.Activa || !ahora.Before(s.ExpiraEn) {
+		return "", time.Time{}, nil, nil, false
+	}
+
+	if m.suscriptores == nil {
+		m.suscriptores = make(map[string]map[chan struct{}]struct{})
+	}
+	codigo := s.Codigo
+	if m.suscriptores[codigo] == nil {
+		m.suscriptores[codigo] = make(map[chan struct{}]struct{})
+	}
+	ch := make(chan struct{})
+	m.suscriptores[codigo][ch] = struct{}{}
+
+	cancelar := func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.suscriptores == nil {
+			return
+		}
+		if subs, exists := m.suscriptores[codigo]; exists {
+			delete(subs, ch)
+			if len(subs) == 0 {
+				delete(m.suscriptores, codigo)
+			}
+		}
+	}
+
+	return codigo, s.ExpiraEn, ch, cancelar, true
+}
+
 // Revocar marca una sesión como inactiva. Retorna true si existía.
 func (m *ManejadorSesiones) Revocar(clave string) bool {
 	m.mu.Lock()
@@ -241,6 +296,7 @@ func (m *ManejadorSesiones) Revocar(clave string) bool {
 	}
 
 	s.Activa = false
+	m.notificarRevocacionLocked(s.Codigo)
 	return true
 }
 
@@ -261,6 +317,7 @@ func (m *ManejadorSesiones) RevocarPorCuenta(clave, cuentaID string) (string, bo
 		return "", true, false
 	}
 	s.Activa = false
+	m.notificarRevocacionLocked(s.Codigo)
 	return s.Codigo, true, true
 }
 
@@ -278,6 +335,7 @@ func (m *ManejadorSesiones) RevocarPorVehiculo(cuentaID, vehiculoID string) []st
 			if _, ok := vistas[s.Codigo]; !ok {
 				vistas[s.Codigo] = struct{}{}
 				codigos = append(codigos, s.Codigo)
+				m.notificarRevocacionLocked(s.Codigo)
 			}
 		}
 	}
@@ -300,6 +358,7 @@ func (m *ManejadorSesiones) RevocarTodasPorCuenta(cuentaID string) []string {
 			if _, ok := vistas[s.Codigo]; !ok {
 				vistas[s.Codigo] = struct{}{}
 				codigos = append(codigos, s.Codigo)
+				m.notificarRevocacionLocked(s.Codigo)
 			}
 		}
 	}
@@ -313,6 +372,7 @@ func (m *ManejadorSesiones) Eliminar(clave string) {
 
 	s, ok := m.sesiones[clave]
 	if ok {
+		m.notificarRevocacionLocked(s.Codigo)
 		delete(m.sesiones, s.Codigo)
 		delete(m.sesiones, s.TokenLargo)
 	} else {
@@ -329,6 +389,7 @@ func (m *ManejadorSesiones) LimpiarExpiradas() int {
 	eliminadas := 0
 	for k, s := range m.sesiones {
 		if !s.Activa || ahora.After(s.ExpiraEn) {
+			m.notificarRevocacionLocked(s.Codigo)
 			delete(m.sesiones, k)
 			eliminadas++
 		}

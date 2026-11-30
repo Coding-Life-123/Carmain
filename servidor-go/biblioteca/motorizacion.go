@@ -28,6 +28,11 @@ var cacheMotorizaciones = struct {
 var motorizacionCoalescer = NewCoalescer[*shared.RespuestaMotorizacion]()
 
 func (h *Handler) MotorizacionHandler(c *gin.Context) {
+	tipoVehiculo := normalizarTipoVehiculo(c.Query("tipoVehiculo"))
+	if tipoVehiculo == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "tipoVehiculo inválido"})
+		return
+	}
 	marca := c.Query("marca")
 	modelo := c.Query("modelo")
 	anioStr := c.Query("anio")
@@ -46,7 +51,7 @@ func (h *Handler) MotorizacionHandler(c *gin.Context) {
 		return
 	}
 
-	clave := fmt.Sprintf("%s|%s|%d|%s", marca, modelo, anio, trim)
+	clave := fmt.Sprintf("%s|%s|%s|%d|%s", tipoVehiculo, marca, modelo, anio, trim)
 
 	// 1. Buscar en cache
 	cacheMotorizaciones.mu.Lock()
@@ -65,7 +70,7 @@ func (h *Handler) MotorizacionHandler(c *gin.Context) {
 	// 2. Investigar con singleflight + context
 	ctx := c.Request.Context()
 	resp, _ := motorizacionCoalescer.Do(clave, func() (*shared.RespuestaMotorizacion, error) {
-		r := investigarMotorizacionCtx(ctx, marca, modelo, anio, trim)
+		r := investigarMotorizacionParaCtx(ctx, tipoVehiculo, marca, modelo, anio, trim)
 		r.DesdeCache = false
 		if len(r.Motores) > 0 || len(r.Transmisiones) > 0 {
 			cacheMotorizaciones.mu.Lock()
@@ -94,10 +99,14 @@ func (h *Handler) MotorizacionHandler(c *gin.Context) {
 }
 
 func investigarMotorizacion(marca, modelo string, anio int, trim string) *shared.RespuestaMotorizacion {
-	return investigarMotorizacionCtx(context.Background(), marca, modelo, anio, trim)
+	return investigarMotorizacionParaCtx(context.Background(), "automovil", marca, modelo, anio, trim)
 }
 
 func investigarMotorizacionCtx(ctx context.Context, marca, modelo string, anio int, trim string) *shared.RespuestaMotorizacion {
+	return investigarMotorizacionParaCtx(ctx, "automovil", marca, modelo, anio, trim)
+}
+
+func investigarMotorizacionParaCtx(ctx context.Context, tipoVehiculo, marca, modelo string, anio int, trim string) *shared.RespuestaMotorizacion {
 	vacia := &shared.RespuestaMotorizacion{
 		Motores:       []shared.OpcionMotor{},
 		Transmisiones: []shared.OpcionTransmision{},
@@ -108,7 +117,7 @@ func investigarMotorizacionCtx(ctx context.Context, marca, modelo string, anio i
 		return vacia
 	}
 
-	texto, err := llamarGeminiCtx(ctx, construirPromptMotorizacion(marca, modelo, anio, trim))
+	texto, err := llamarGeminiCtx(ctx, construirPromptMotorizacionPara(tipoVehiculo, marca, modelo, anio, trim))
 	if err != nil {
 		log.Printf("[motorizacion] error llamando a Gemini: %v", err)
 		return vacia
@@ -141,9 +150,9 @@ func parsearRespuestaMotorizacion(texto string) *shared.RespuestaMotorizacion {
 		return vacia
 	}
 
-	drivetrainNorm := strings.ToUpper(strings.TrimSpace(crudo.Drivetrain))
+	drivetrainNorm := normalizarDrivetrain(crudo.Drivetrain)
 	switch drivetrainNorm {
-	case "FWD", "RWD", "AWD", "4WD":
+	case "FWD", "RWD", "AWD", "4WD", "CADENA", "CORREA", "CARDAN":
 	default:
 		drivetrainNorm = ""
 	}
@@ -183,12 +192,64 @@ func parsearRespuestaMotorizacion(texto string) *shared.RespuestaMotorizacion {
 // (enums TipoCombustible y TipoTransmision en app/lib/models/enums.dart) —
 // valores fuera de esos conjuntos se ignoran en el cliente.
 func construirPromptMotorizacion(marca, modelo string, anio int, trim string) string {
+	return construirPromptMotorizacionPara("automovil", marca, modelo, anio, trim)
+}
+
+func construirPromptMotorizacionPara(tipoVehiculo, marca, modelo string, anio int, trim string) string {
 	trimTexto := sanitizarCampoPrompt(trim, 64)
 	if trimTexto == "" {
 		trimTexto = "(no especificado)"
 	}
 	marcaLimpia := sanitizarCampoPrompt(marca, 64)
 	modeloLimpio := sanitizarCampoPrompt(modelo, 64)
+
+	if strings.EqualFold(tipoVehiculo, "motocicleta") {
+		return fmt.Sprintf(`Eres un experto en motocicletas con acceso a búsqueda web. Investiga las motorizaciones de fábrica ofrecidas para esta motocicleta:
+
+- Tipo de vehículo: Motocicleta
+- Marca: %s
+- Modelo: %s
+- Año: %d
+- Trim / Versión: %s
+
+Usa la búsqueda web para verificar los datos reales de ese modelo/año específico (motor, cilindrada exacta en litros —ej. 0.689 para 689 cc—, transmisión y transmisión secundaria).
+
+Devuelve EXCLUSIVAMENTE un JSON válido (sin markdown, sin texto adicional) con esta estructura:
+
+{
+  "drivetrain": "CADENA | CORREA | CARDAN",
+  "motores": [
+    {
+      "codigo": "código o designación de motor de fábrica (ej. CP2)",
+      "descripcion": "descripción corta (ej. 689 cc bicilíndrico en paralelo DOHC)",
+      "combustible": "gasolina | electrico",
+      "cilindrada": 0.689,
+      "cilindros": 2,
+      "aspiracion": "NA",
+      "potenciaHp": 73,
+      "torqueNm": 67
+    }
+  ],
+  "transmisiones": [
+    {
+      "codigo": "código o nombre corto de caja (ej. Manual 6 velocidades o CVT)",
+      "descripcion": "descripción corta",
+      "tipo": "manual | cvt | dct | automatedManual",
+      "marchas": 6
+    }
+  ]
+}
+
+Reglas:
+- "combustible" y "tipo" DEBEN ser exactamente uno de los valores listados (el consumidor los valida contra enums estrictos).
+- "cilindrada" DEBE expresarse SIEMPRE en litros (ej. 150 cc = 0.15, 689 cc = 0.689, 1000 cc = 1.0).
+- "drivetrain" indica la transmisión secundaria de fábrica: "CADENA", "CORREA" o "CARDAN". Si no estás seguro, OMÍTELO.
+- "potenciaHp" es la potencia en HP y "torqueNm" en Nm (números sin unidad). Si la fuente solo da otra unidad, CONVIERTE exactamente con: 1 kW = 1.341 HP; 1 PS (CV) = 0.9863 HP; 1 lb-ft = 1.3558 Nm; 1 kgm = 9.8067 Nm. NUNCA reportes la cifra sin convertir.
+- Usa códigos reales de fábrica; si no existe código público, usa un nombre descriptivo corto (ej. "Monocilíndrico 155 cc"). NUNCA escribas "Desconocido", "Unknown" o "N/A".
+- Campos opcionales: omítelos si no los conoces con certeza.
+- Si no encuentras datos confiables de la motocicleta, devuelve {"motores": [], "transmisiones": []}. NO inventes.`,
+			marcaLimpia, modeloLimpio, anio, trimTexto)
+	}
 
 	return fmt.Sprintf(`Eres un experto automotriz con acceso a búsqueda web. Investiga las motorizaciones de fábrica ofrecidas para este vehículo:
 

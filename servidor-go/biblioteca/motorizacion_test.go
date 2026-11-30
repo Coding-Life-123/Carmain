@@ -152,3 +152,24 @@ func TestExtraerJSON(t *testing.T) {
 		})
 	}
 }
+
+func TestPromptYParseoMotorizacionMotocicleta(t *testing.T) {
+	prompt := construirPromptMotorizacionPara("motocicleta", "Yamaha", "MT-07", 2023, "")
+	for _, token := range []string{"Motocicleta", "CADENA", "CORREA", "CARDAN", "0.689"} {
+		if !strings.Contains(prompt, token) {
+			t.Errorf("prompt moto debe incluir %q", token)
+		}
+	}
+
+	resp := parsearRespuestaMotorizacion(`{
+		"drivetrain": "Cardán",
+		"motores": [{"codigo": "BOXER-1250", "cilindrada": 1.254, "combustible": "gasolina"}],
+		"transmisiones": [{"codigo": "6MT", "tipo": "manual", "marchas": 6}]
+	}`)
+	if resp.Drivetrain != "CARDAN" {
+		t.Errorf("drivetrain moto = %q, esperado CARDAN", resp.Drivetrain)
+	}
+	if len(resp.Motores) != 1 || resp.Motores[0].Codigo != "BOXER-1250" {
+		t.Errorf("motor moto mal parseado: %v", resp.Motores)
+	}
+}

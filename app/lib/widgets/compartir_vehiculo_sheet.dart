@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -6,6 +7,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../data/vehiculo_repository.dart';
+import '../database/database.dart';
 import '../models/plan_suscripcion.dart';
 import '../models/snapshot_mecanico.dart';
 import '../models/vehiculo.dart';
@@ -48,8 +50,35 @@ class _CompartirVehiculoSheetState extends ConsumerState<CompartirVehiculoSheet>
 
   bool _generando = false;
   bool _esErrorCupo = false;
+  bool _forzarMenuConfig = false;
   String? _error;
+  final Set<String> _revocandoCodigos = {};
   ({String codigo, String? tokenLargo, DateTime expiraEn})? _sesionGenerada;
+
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(_conciliarSesionesConServidor);
+  }
+
+  Future<void> _conciliarSesionesConServidor() async {
+    if (!mounted) return;
+    ref.invalidate(sincronizarPropuestasRemotasProvider(widget.vehiculo.id));
+    try {
+      await ref.read(sincronizarPropuestasRemotasProvider(widget.vehiculo.id).future);
+    } catch (_) {}
+    if (!mounted) return;
+    final activas =
+        await ref.read(sesionesActivasProvider(widget.vehiculo.id).future);
+    if (!mounted) return;
+    if (_sesionGenerada != null &&
+        !activas.any((s) => s.id == _sesionGenerada!.codigo)) {
+      setState(() {
+        _sesionGenerada = null;
+        _forzarMenuConfig = false;
+      });
+    }
+  }
 
   String _construirUrl(String base, String codigo, String? tokenLargo) {
     final token = tokenLargo != null && tokenLargo.isNotEmpty ? tokenLargo : codigo;
@@ -113,6 +142,7 @@ class _CompartirVehiculoSheetState extends ConsumerState<CompartirVehiculoSheet>
       if (mounted) {
         setState(() {
           _sesionGenerada = res;
+          _forzarMenuConfig = false;
           _generando = false;
         });
       }
@@ -135,6 +165,54 @@ class _CompartirVehiculoSheetState extends ConsumerState<CompartirVehiculoSheet>
     }
   }
 
+  Future<void> _revocarSesion(String codigo) async {
+    if (_revocandoCodigos.contains(codigo)) return;
+    setState(() {
+      _revocandoCodigos.add(codigo);
+      _error = null;
+    });
+
+    try {
+      await ref.read(apiClientProvider).revocarSesion(codigo);
+      await ref.read(repositoryProvider).revocarSesionMecanico(codigo);
+      ref.invalidate(sesionesActivasProvider(widget.vehiculo.id));
+
+      if (mounted) {
+        setState(() {
+          if (_sesionGenerada?.codigo == codigo) {
+            _sesionGenerada = null;
+          }
+          _forzarMenuConfig = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Sesión revocada. El enlace dejó de estar activo.'),
+          ),
+        );
+      }
+    } on DioException catch (e) {
+      if (mounted) {
+        final status = e.response?.statusCode;
+        final msg = status == 401
+            ? 'Inicia sesión en tu cuenta para revocar el acceso en el servidor.'
+            : 'No se pudo revocar la sesión en el servidor.';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(msg)),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error al revocar la sesión: $e')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _revocandoCodigos.remove(codigo));
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -142,6 +220,18 @@ class _CompartirVehiculoSheetState extends ConsumerState<CompartirVehiculoSheet>
     final serverUrl = ref.watch(servidorUrlProvider);
     final authToken = ref.watch(authTokenProvider);
     final sesionesAsync = ref.watch(sesionesActivasProvider(widget.vehiculo.id));
+    final sesionesActuales = sesionesAsync.value ?? const <SesionMecanicoRow>[];
+    final ({String codigo, String? tokenLargo, DateTime expiraEn})?
+        sesionMostrada = _forzarMenuConfig
+            ? null
+            : (_sesionGenerada ??
+                (sesionesActuales.isNotEmpty
+                    ? (
+                        codigo: sesionesActuales.first.id,
+                        tokenLargo: sesionesActuales.first.tokenLargo,
+                        expiraEn: sesionesActuales.first.expiresAt,
+                      )
+                    : null));
 
     return DraggableScrollableSheet(
       initialChildSize: 0.85,
@@ -189,12 +279,7 @@ class _CompartirVehiculoSheetState extends ConsumerState<CompartirVehiculoSheet>
             ),
             const SizedBox(height: 20),
 
-            if (_sesionGenerada != null) ...[
-              _buildResultadoSesion(context, serverUrl, _sesionGenerada!),
-              const SizedBox(height: 22),
-              const IosHairlineDivider(),
-              const SizedBox(height: 18),
-            ] else if (authToken == null) ...[
+            if (authToken == null) ...[
               IosGroupedCard(
                 padding: const EdgeInsets.all(16),
                 child: Column(
@@ -230,6 +315,11 @@ class _CompartirVehiculoSheetState extends ConsumerState<CompartirVehiculoSheet>
                   ],
                 ),
               ),
+              const SizedBox(height: 22),
+              const IosHairlineDivider(),
+              const SizedBox(height: 18),
+            ] else if (sesionMostrada != null) ...[
+              _buildResultadoSesion(context, serverUrl, sesionMostrada),
               const SizedBox(height: 22),
               const IosHairlineDivider(),
               const SizedBox(height: 18),
@@ -302,6 +392,16 @@ class _CompartirVehiculoSheetState extends ConsumerState<CompartirVehiculoSheet>
                       for (var i = 0; i < sesiones.length; i++) ...[
                         if (i > 0) const IosHairlineDivider(indent: 16),
                         ListTile(
+                          onTap: () {
+                            setState(() {
+                              _forzarMenuConfig = false;
+                              _sesionGenerada = (
+                                codigo: sesiones[i].id,
+                                tokenLargo: sesiones[i].tokenLargo,
+                                expiraEn: sesiones[i].expiresAt,
+                              );
+                            });
+                          },
                           title: Text(
                             'Código: ${sesiones[i].id}',
                             style: const TextStyle(
@@ -319,17 +419,12 @@ class _CompartirVehiculoSheetState extends ConsumerState<CompartirVehiculoSheet>
                             style: TextButton.styleFrom(
                               foregroundColor: cm.statusVencido,
                             ),
-                            onPressed: () async {
-                              await ref
-                                  .read(apiClientProvider)
-                                  .revocarSesion(sesiones[i].id);
-                              await ref
-                                  .read(repositoryProvider)
-                                  .revocarSesionMecanico(sesiones[i].id);
-                              ref.invalidate(
-                                  sesionesActivasProvider(widget.vehiculo.id));
-                            },
-                            child: const Text('Revocar'),
+                            onPressed: _revocandoCodigos.contains(sesiones[i].id)
+                                ? null
+                                : () => _revocarSesion(sesiones[i].id),
+                            child: _revocandoCodigos.contains(sesiones[i].id)
+                                ? const CupertinoActivityIndicator(radius: 9)
+                                : const Text('Revocar'),
                           ),
                         ),
                       ],
@@ -503,6 +598,34 @@ class _CompartirVehiculoSheetState extends ConsumerState<CompartirVehiculoSheet>
                 },
               ),
             ],
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                TextButton.icon(
+                  onPressed: () => setState(() => _forzarMenuConfig = true),
+                  icon: const Icon(CupertinoIcons.add, size: 16),
+                  label: const Text('Nuevo enlace'),
+                ),
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    foregroundColor: context.cmColors.statusVencido,
+                  ),
+                  onPressed: _revocandoCodigos.contains(sesion.codigo)
+                      ? null
+                      : () => _revocarSesion(sesion.codigo),
+                  icon: _revocandoCodigos.contains(sesion.codigo)
+                      ? const CupertinoActivityIndicator(radius: 8)
+                      : const Icon(CupertinoIcons.xmark_circle, size: 16),
+                  label: const Text('Revocar'),
+                ),
+              ],
+            ),
           ),
         ],
       ),

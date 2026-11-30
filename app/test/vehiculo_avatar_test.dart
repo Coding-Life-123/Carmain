@@ -29,6 +29,27 @@ void main() {
       expect(normalizarMarcaSlug('  Nissan   '), 'nissan');
       expect(normalizarMarcaSlug('Audi!!'), 'audi');
     });
+
+    test('normaliza marcas y alias de motocicletas y resuelve URLs válidas', () {
+      expect(normalizarMarcaSlug('Harley Davidson'), 'harley-davidson');
+      expect(normalizarMarcaSlug('Royal Enfield'), 'royal-enfield');
+      expect(normalizarMarcaSlug('BMW Motorrad'), 'bmw');
+      expect(normalizarMarcaSlug('AKT Motos'), 'akt');
+
+      final urlsYamaha = resolverUrlsLogoMarca('Yamaha',
+          tipoVehiculo: TipoVehiculo.motocicleta);
+      expect(urlsYamaha.first, contains('javimogan/vehicle-logos-dataset'));
+      expect(urlsYamaha.first, endsWith('/yamaha.png'));
+
+      final urlsBmwMoto = resolverUrlsLogoMarca('BMW Motorrad',
+          tipoVehiculo: TipoVehiculo.motocicleta);
+      expect(urlsBmwMoto.first, contains('filippofilip95/car-logos-dataset'));
+      expect(urlsBmwMoto[1], contains('javimogan/vehicle-logos-dataset'));
+
+      final urlsBajaj = resolverUrlsLogoMarca('Bajaj',
+          tipoVehiculo: TipoVehiculo.motocicleta);
+      expect(urlsBajaj.first, contains('bajajauto.com'));
+    });
   });
 
   group('detectarTipoSilueta heurísticas', () {

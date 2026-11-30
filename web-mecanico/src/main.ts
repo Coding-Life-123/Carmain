@@ -105,7 +105,69 @@ function inicializarDesdeUrl() {
   }
 }
 
+let eventosSource: EventSource | null = null;
+let ultimaVerificacionMs = 0;
+let verificandoEstado = false;
+
+function detenerMonitorSesion() {
+  if (eventosSource) {
+    eventosSource.close();
+    eventosSource = null;
+  }
+}
+
+function revocarAccesoEnWeb(mensaje: string) {
+  detenerMonitorSesion();
+  if (!state.sesion && state.error === mensaje) return;
+  state.sesion = null;
+  state.modalAbierto = false;
+  state.propuestaEnviando = false;
+  state.propuestaExito = false;
+  state.propuestaError = null;
+  state.itemsSeleccionados.clear();
+  state.error = mensaje;
+  render();
+}
+
+async function verificarEstadoSesion() {
+  if (!state.sesion || !state.codigoOToken || verificandoEstado) return;
+  const ahora = Date.now();
+  if (ahora - ultimaVerificacionMs < 2500) return;
+  ultimaVerificacionMs = ahora;
+  verificandoEstado = true;
+  try {
+    await fetchSesion(state.codigoOToken);
+  } catch (err: any) {
+    if (err instanceof ApiError && err.status === 404) {
+      revocarAccesoEnWeb('El propietario revocó el acceso a esta ficha o la sesión expiró.');
+    }
+  } finally {
+    verificandoEstado = false;
+  }
+}
+
+function iniciarMonitorSesion(codigoOToken: string) {
+  detenerMonitorSesion();
+  if (typeof EventSource === 'undefined') return;
+
+  const source = new EventSource(`/api/sesion/${encodeURIComponent(codigoOToken)}/eventos`);
+  eventosSource = source;
+
+  source.addEventListener('revocada', () => {
+    revocarAccesoEnWeb('El propietario revocó el acceso a esta ficha.');
+  });
+
+  source.addEventListener('expirada', () => {
+    revocarAccesoEnWeb('La sesión de acceso ha expirado.');
+  });
+
+  source.addEventListener('error', () => {
+    verificarEstadoSesion();
+  });
+}
+
 async function cargarSesion(codigoOToken: string) {
+  detenerMonitorSesion();
   state.cargando = true;
   state.error = null;
   render();
@@ -116,6 +178,7 @@ async function cargarSesion(codigoOToken: string) {
     state.kmServicio = sesion.snapshot.vehiculo.kilometrajeActual;
     state.cargando = false;
     render();
+    iniciarMonitorSesion(codigoOToken);
   } catch (err: any) {
     state.cargando = false;
     if (err instanceof ApiError) {
@@ -251,6 +314,10 @@ async function enviarReporteServicio() {
     render();
   } catch (err: any) {
     state.propuestaEnviando = false;
+    if (err instanceof ApiError && err.status === 404) {
+      revocarAccesoEnWeb('El propietario revocó el acceso a esta ficha o la sesión expiró.');
+      return;
+    }
     if (err instanceof ApiError) {
       state.propuestaError = err.message;
     } else {
@@ -261,49 +328,72 @@ async function enviarReporteServicio() {
 }
 
 // ----------------------------------------------------
+// Iconos SVG inline discretos (monocromos, trazo fino)
+// ----------------------------------------------------
+
+const svgIcon = {
+  lock: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`,
+  search: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>`,
+  check: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>`,
+  checkLg: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>`,
+  close: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`,
+  alert: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>`,
+  wrench: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>`,
+  plus: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>`,
+};
+
+function renderTopBar(subtitulo: string, soloLectura = false): string {
+  return `
+    <header class="top-bar">
+      <div class="top-bar-inner">
+        <div class="brand">
+          <div class="brand-mark">C</div>
+          <div>
+            <div class="brand-title">CarMain · Taller</div>
+            <div class="brand-sub">${esc(subtitulo)}</div>
+          </div>
+        </div>
+        ${soloLectura ? `<div class="badge-readonly">${svgIcon.lock}<span>Solo lectura</span></div>` : ''}
+      </div>
+    </header>
+  `;
+}
+
+// ----------------------------------------------------
 // Componentes de Renderizado HTML
 // ----------------------------------------------------
 
 function renderIngreso(): string {
   return `
-    <div class="container">
-      <header class="top-bar">
-        <div class="brand">
-          <div class="brand-logo">C</div>
-          <div>
-            <div class="brand-title">CarMain</div>
-            <div style="font-size: 11px; color: var(--text-muted);">Portal de Taller</div>
-          </div>
-        </div>
-      </header>
-
-      <div class="card ingreso-box">
-        <h2 style="font-family: var(--font-heading); font-size: 24px; margin-bottom: 8px;">Ficha del Vehículo</h2>
-        <p style="color: var(--text-muted); font-size: 14px; max-width: 400px; margin: 0 auto;">
-          Ingresa el código de 6 caracteres compartido por el propietario del vehículo.
+    ${renderTopBar('Portal de taller')}
+    <div class="container container-narrow">
+      <div class="card ingreso-card">
+        <h2 class="ingreso-title">Ficha del vehículo</h2>
+        <p class="ingreso-desc">
+          Ingresa el código de 6 caracteres compartido por el propietario.
         </p>
 
-        <form id="form-ingreso" style="margin-top: 10px;">
+        <form id="form-ingreso">
           <input
             id="input-codigo"
             type="text"
             maxlength="6"
             placeholder="7X9K2A"
-            class="codigo-input"
+            class="codigo-input tabular"
             autocomplete="off"
             autocapitalize="characters"
             spellcheck="false"
             required
           />
 
-          <button type="submit" class="btn btn-primary btn-block" style="max-width: 280px; margin: 0 auto;">
-            Ver Ficha Técnica
+          <button type="submit" class="btn btn-primary btn-block">
+            Ver ficha técnica
           </button>
         </form>
 
-        <div style="margin-top: 32px; font-size: 13px; color: var(--text-muted);">
-          ¿No tienes un código? Pídeselo al dueño desde su app CarMain en "Compartir con taller" (no es la placa del auto).
-        </div>
+        <p style="margin-top: 20px; font-size: 12.5px; color: var(--text-muted);">
+          Pídeselo al dueño desde su app en "Compartir con taller".
+        </p>
       </div>
     </div>
   `;
@@ -311,30 +401,35 @@ function renderIngreso(): string {
 
 function renderCargando(): string {
   return `
-    <div class="container" style="text-align: center; padding-top: 80px;">
-      <div class="brand-logo" style="margin: 0 auto 20px auto; width: 44px; height: 44px; font-size: 22px;">C</div>
+    ${renderTopBar('Cargando ficha...')}
+    <div class="container container-narrow" style="text-align: center; padding-top: 72px;">
       <div class="spinner"></div>
-      <p style="color: var(--text-muted); font-size: 14px; margin-top: 16px;">Cargando ficha del vehículo...</p>
+      <p style="color: var(--text-muted); font-size: 14px;">Cargando ficha del vehículo...</p>
     </div>
   `;
 }
 
 function renderError(): string {
   return `
-    <div class="container" style="padding-top: 40px;">
-      <div class="card ingreso-box">
-        <div style="font-size: 40px; margin-bottom: 12px;">⚠</div>
-        <h2 style="font-family: var(--font-heading); font-size: 22px; margin-bottom: 8px;">No se pudo abrir la ficha</h2>
-        <p style="color: var(--text-muted); font-size: 14px; margin-bottom: 24px;">
+    ${renderTopBar('Portal de taller')}
+    <div class="container container-narrow">
+      <div class="card ingreso-card">
+        <div style="color: var(--warn); display: inline-flex; margin-bottom: 10px;">
+          ${svgIcon.alert}
+        </div>
+        <h2 class="ingreso-title">No se pudo abrir la ficha</h2>
+        <p class="ingreso-desc" style="margin-bottom: 22px;">
           ${esc(state.error || 'La sesión no existe o ha expirado.')}
         </p>
 
-        <button id="btn-reintentar" class="btn btn-primary" style="margin-right: 8px;">
-          Reintentar
-        </button>
-        <button id="btn-otro-codigo" class="btn btn-outline">
-          Ingresar otro código
-        </button>
+        <div style="display: flex; gap: 10px; justify-content: center;">
+          <button id="btn-reintentar" class="btn btn-primary" style="flex: 1;">
+            Reintentar
+          </button>
+          <button id="btn-otro-codigo" class="btn btn-secondary" style="flex: 1;">
+            Otro código
+          </button>
+        </div>
       </div>
     </div>
   `;
@@ -346,7 +441,6 @@ function renderFicha(): string {
   const p = s.snapshot.plan;
   const h = s.snapshot.historial || [];
 
-  // Calcular estados de los ítems
   const itemsConEstado = p.items.map((item) => ({
     item,
     estado: calcularEstadoItem(item, v.kilometrajeActual, v.tipoUso),
@@ -361,7 +455,6 @@ function renderFicha(): string {
 
   const alertas = p.alertasIngenieria || [];
 
-  // Filtrado de ítems
   const q = state.busqueda.toLowerCase().trim();
   const itemsFiltrados = itemsConEstado
     .filter((x) => {
@@ -382,126 +475,135 @@ function renderFicha(): string {
   const tiempoRestante = formatearTiempoRestante(s.expiraEn);
 
   // M-8: cierre del loop — el taller ve la decisión del dueño.
+  const esAceptada = s.respuesta?.estado === 'aceptada';
   const bannerRespuesta = s.respuesta
     ? `
-      <div class="card" style="border-left: 4px solid ${
-        s.respuesta.estado === 'aceptada' ? '#10B981' : '#EF4444'
-      }; padding: 14px 16px; margin-bottom: 14px;">
-        <div style="font-weight: 700; font-size: 14px;">
-          ${s.respuesta.estado === 'aceptada' ? '✅' : '🚫'} El dueño ${
-            s.respuesta.estado === 'aceptada'
-              ? 'aceptó tu propuesta'
-              : 'rechazó tu propuesta'
-          }
+      <div class="decision-banner">
+        <div class="decision-icon ${esAceptada ? 'ok' : 'danger'}">
+          ${esAceptada ? svgIcon.check : svgIcon.close}
         </div>
-        <div style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">
-          ${new Date(s.respuesta.respondidaEn).toLocaleDateString('es-CO')}
+        <div>
+          <div style="font-weight: 600; font-size: 14px;">
+            El dueño ${esAceptada ? 'aceptó tu propuesta' : 'rechazó tu propuesta'}
+          </div>
+          <div style="font-size: 12px; color: var(--text-muted);">
+            ${esc(new Date(s.respuesta.respondidaEn).toLocaleDateString('es-CO'))}
+          </div>
         </div>
       </div>`
     : '';
 
+  const subtituloVehiculo = [v.trim, v.placa].filter(Boolean).map((x) => esc(x)).join(' · ');
+
+  const esMoto = v.tipoVehiculo === 'motocicleta';
+  const cilindradaTxt = v.motor.cilindrada
+    ? (esMoto ? `${Math.round(v.motor.cilindrada * 1000)} cc` : `${esc(v.motor.cilindrada)}L`)
+    : '';
+
   return `
+    ${renderTopBar(tiempoRestante, true)}
     <div class="container">
       ${bannerRespuesta}
-      <!-- Top Bar -->
-      <header class="top-bar">
-        <div class="brand">
-          <div class="brand-logo">C</div>
-          <div>
-            <div class="brand-title">CarMain · Taller</div>
-            <div style="font-size: 11px; color: var(--text-muted);">${esc(tiempoRestante)}</div>
-          </div>
-        </div>
-        <div class="badge-readonly">
-          <span>🔒 Solo lectura</span>
-        </div>
-      </header>
 
-      <!-- Vehículo Header -->
-      <div class="card vehiculo-header">
-        <div class="vehiculo-nombre">
+      <!-- Cabecera del Vehículo -->
+      <div class="card">
+        <div class="vehiculo-title">
           ${esc(v.marca)} ${esc(v.modelo)} ${esc(v.anio)}
         </div>
-        ${v.trim ? `<div style="font-size: 14px; color: var(--text-muted);">${esc(v.trim)}</div>` : ''}
+        ${subtituloVehiculo ? `<div class="vehiculo-sub">${subtituloVehiculo}</div>` : ''}
 
-        <div class="vehiculo-meta">
-          ${v.placa ? `<span class="chip" style="font-weight: 700; border-color: rgba(201,169,110,0.4);">${esc(v.placa)}</span>` : ''}
-          <span class="chip">📍 ${esc(formatearKm(v.kilometrajeActual))}</span>
-          <span class="chip">⚙ ${esc(v.drivetrain.toUpperCase())}</span>
-          <span class="chip">${v.tipoUso === 'severo' ? '🚨 Uso Severo' : '🌱 Uso Normal'}</span>
-          ${v.vin ? `<span class="chip" style="font-size: 11px;">VIN: ${esc(v.vin)}</span>` : ''}
+        <div class="metrics-strip">
+          <div class="metric-cell">
+            <div class="metric-label">Odómetro</div>
+            <div class="metric-val tabular">${esc(formatearKm(v.kilometrajeActual))}</div>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-label">${esMoto ? 'Transmisión' : 'Tracción'}</div>
+            <div class="metric-val">${esc(v.drivetrain)}</div>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-label">Uso</div>
+            <div class="metric-val">${v.tipoUso === 'severo' ? 'Severo' : 'Normal'}</div>
+          </div>
         </div>
 
+        ${v.vin ? `
+          <div class="chip-row">
+            <span class="chip-quiet tabular">VIN · ${esc(v.vin)}</span>
+          </div>
+        ` : ''}
+
         ${v.notasUso ? `
-          <div style="margin-top: 8px; font-size: 13px; color: var(--text-muted); background: var(--surface-card); padding: 8px 12px; border-radius: 8px;">
-            💬 <i>${esc(v.notasUso)}</i>
+          <div class="note-box">
+            Nota del propietario: ${esc(v.notasUso)}
           </div>
         ` : ''}
       </div>
 
-      <!-- Motor y Transmisión -->
-      <div class="card">
-        <div class="card-title">
-          <span>Componentes Mecánicos</span>
-          ${v.motor.esSwap || v.transmision.esSwap ? '<span class="chip chip-swap">Modificado / Swap</span>' : ''}
+      <!-- Tren motriz agrupado -->
+      <div class="section-header">
+        <span>Componentes mecánicos</span>
+        ${v.motor.esSwap || v.transmision.esSwap ? '<span class="chip-quiet chip-swap">Con Swap</span>' : ''}
+      </div>
+      <div class="grouped-card">
+        <div class="grouped-section">
+          <div class="comp-head">
+            <span class="comp-title">Motor · ${esc(v.motor.codigo)}</span>
+            ${v.motor.esSwap ? `<span class="chip-quiet chip-swap">Swap (OEM: ${esc(v.motor.original || 'N/D')})</span>` : ''}
+          </div>
+          <div class="specs-grid">
+            ${cilindradaTxt ? `<div><div class="spec-label">Cilindrada</div><div class="spec-value tabular">${esc(cilindradaTxt)} ${v.motor.cilindros ? `(${esc(v.motor.cilindros)} cil)` : ''}</div></div>` : ''}
+            ${v.motor.aspiracion ? `<div><div class="spec-label">Aspiración</div><div class="spec-value">${esc(v.motor.aspiracion)}</div></div>` : ''}
+            ${v.motor.potenciaHp ? `<div><div class="spec-label">Potencia</div><div class="spec-value tabular">${esc(v.motor.potenciaHp)} HP</div></div>` : ''}
+            ${v.motor.torqueNm ? `<div><div class="spec-label">Torque</div><div class="spec-value tabular">${esc(v.motor.torqueNm)} Nm</div></div>` : ''}
+            ${v.motor.combustible ? `<div><div class="spec-label">Combustible</div><div class="spec-value">${esc(v.motor.combustible)}</div></div>` : ''}
+          </div>
         </div>
 
-        <div style="display: flex; flex-direction: column; gap: 12px;">
-          <!-- Motor -->
-          <div style="background: var(--surface-card); padding: 12px; border-radius: var(--radius-sm);">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-              <span style="font-weight: 700; font-size: 15px;">Motor: ${esc(v.motor.codigo)}</span>
-              ${v.motor.esSwap ? `<span class="chip chip-swap" style="font-size: 11px;">SWAP (Orig: ${esc(v.motor.original || 'OEM')})</span>` : ''}
-            </div>
-            <div class="specs-grid">
-              ${v.motor.cilindrada ? `<div class="spec-cell"><div class="spec-label">Cilindrada</div><div class="spec-value">${esc(v.motor.cilindrada)}L ${v.motor.cilindros ? `(${esc(v.motor.cilindros)} cyl)` : ''}</div></div>` : ''}
-              ${v.motor.aspiracion ? `<div class="spec-cell"><div class="spec-label">Aspiración</div><div class="spec-value">${esc(v.motor.aspiracion)}</div></div>` : ''}
-              ${v.motor.potenciaHp ? `<div class="spec-cell"><div class="spec-label">Potencia</div><div class="spec-value">${esc(v.motor.potenciaHp)} HP</div></div>` : ''}
-              ${v.motor.torqueNm ? `<div class="spec-cell"><div class="spec-label">Torque</div><div class="spec-value">${esc(v.motor.torqueNm)} Nm</div></div>` : ''}
-              ${v.motor.combustible ? `<div class="spec-cell"><div class="spec-label">Combustible</div><div class="spec-value">${esc(v.motor.combustible)}</div></div>` : ''}
-            </div>
+        <div class="grouped-section">
+          <div class="comp-head">
+            <span class="comp-title">Transmisión · ${esc(v.transmision.codigo)}</span>
+            ${v.transmision.esSwap ? `<span class="chip-quiet chip-swap">Swap (OEM: ${esc(v.transmision.original || 'N/D')})</span>` : ''}
           </div>
-
-          <!-- Transmisión -->
-          <div style="background: var(--surface-card); padding: 12px; border-radius: var(--radius-sm);">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-              <span style="font-weight: 700; font-size: 15px;">Transmisión: ${esc(v.transmision.codigo)}</span>
-              ${v.transmision.esSwap ? `<span class="chip chip-swap" style="font-size: 11px;">SWAP (Orig: ${esc(v.transmision.original || 'OEM')})</span>` : ''}
-            </div>
-            <div class="specs-grid">
-              ${v.transmision.tipo ? `<div class="spec-cell"><div class="spec-label">Tipo</div><div class="spec-value">${esc(v.transmision.tipo)}</div></div>` : ''}
-              ${v.transmision.marchas ? `<div class="spec-cell"><div class="spec-label">Marchas</div><div class="spec-value">${esc(v.transmision.marchas)} vel</div></div>` : ''}
-            </div>
+          <div class="specs-grid">
+            ${v.transmision.tipo ? `<div><div class="spec-label">Tipo</div><div class="spec-value">${esc(v.transmision.tipo)}</div></div>` : ''}
+            ${v.transmision.marchas ? `<div><div class="spec-label">Marchas</div><div class="spec-value tabular">${esc(v.transmision.marchas)} vel</div></div>` : ''}
           </div>
         </div>
       </div>
 
-      <!-- Alertas de Ingeniería (si existen) -->
+      <!-- Alertas técnicas / Swap -->
       ${alertas.length > 0 ? `
-        <div class="card" style="border-color: rgba(245, 158, 11, 0.4);">
-          <div class="card-title" style="color: var(--warning);">
-            <span>⚠ Alertas de Swap / Vigilancia Técnica</span>
-            <span class="count-badge proximo">${alertas.length}</span>
-          </div>
-          ${alertas.map((a) => `
-            <div class="alerta-box ${safeClass(a.severidad, ['alta', 'media', 'recomendacion'], 'media')}">
-              <div class="alerta-titulo">${esc(a.titulo)}</div>
-              <div class="alerta-desc"><strong>Vector:</strong> ${esc(a.vector)} · <strong>Componente:</strong> ${esc(a.componenteAfectado)}</div>
-              <div class="alerta-desc" style="margin-top: 4px;">${esc(a.diagnostico)}</div>
-              ${a.recomendacionUpgrade ? `<div class="alerta-desc" style="margin-top: 4px; color: var(--primary);"><strong>Recomendación:</strong> ${esc(a.recomendacionUpgrade)}</div>` : ''}
-            </div>
-          `).join('')}
+        <div class="section-header">
+          <span>Vigilancia técnica</span>
+          <span class="tabular">${alertas.length}</span>
+        </div>
+        <div class="grouped-card">
+          ${alertas.map((a) => {
+            const sevSafe = safeClass(a.severidad, ['alta', 'media', 'recomendacion'], 'media');
+            return `
+              <div class="alerta-row">
+                <span class="sev-dot ${sevSafe}"></span>
+                <div style="flex: 1; min-width: 0;">
+                  <div class="alerta-titulo">${esc(a.titulo)}</div>
+                  <div class="alerta-meta">${esc(a.componenteAfectado)} · ${esc(a.vector)}</div>
+                  <div class="alerta-desc">${esc(a.diagnostico)}</div>
+                  ${a.recomendacionUpgrade ? `<div class="alerta-upgrade">Sugerencia: ${esc(a.recomendacionUpgrade)}</div>` : ''}
+                </div>
+              </div>
+            `;
+          }).join('')}
         </div>
       ` : ''}
 
-      <!-- Pestañas Principales -->
-      <div class="filtro-tabs" style="margin-top: 8px;">
-        <button class="tab-btn ${state.tab === 'plan' ? 'activo' : ''}" data-tab="plan">
-          Plan de Mantenimiento
+      <!-- Segmentado neutro Plan / Historial -->
+      <div class="segmented" role="tablist">
+        <button class="seg-btn tab-btn ${state.tab === 'plan' ? 'activo' : ''}" data-tab="plan">
+          Plan de mantenimiento
         </button>
         ${h.length > 0 ? `
-          <button class="tab-btn ${state.tab === 'historial' ? 'activo' : ''}" data-tab="historial">
-            Historial Previo (${h.length})
+          <button class="seg-btn tab-btn ${state.tab === 'historial' ? 'activo' : ''}" data-tab="historial">
+            Historial (${h.length})
           </button>
         ` : ''}
       </div>
@@ -509,17 +611,16 @@ function renderFicha(): string {
       ${state.tab === 'plan' ? renderTabPlan(itemsFiltrados, conteoVencidos, conteoProximos, conteoOk, conteoDesconocidos) : ''}
       ${state.tab === 'historial' ? renderTabHistorial(h) : ''}
 
-      <!-- Barra Flotante Inferior -->
+      <!-- Barra inferior flotante -->
       <div class="bottom-bar">
         <div class="bottom-bar-inner">
           <button id="btn-abrir-propuesta" class="btn btn-primary btn-block">
-            🛠 Registrar Servicio Realizado
-            ${state.itemsSeleccionados.size > 0 ? `(${state.itemsSeleccionados.size} seleccionados)` : ''}
+            ${svgIcon.wrench}
+            <span>Registrar servicio${state.itemsSeleccionados.size > 0 ? ` (${state.itemsSeleccionados.size})` : ''}</span>
           </button>
         </div>
       </div>
 
-      <!-- Modal de Propuesta -->
       ${state.modalAbierto ? renderModalPropuesta() : ''}
     </div>
   `;
@@ -537,28 +638,11 @@ function renderTabPlan(
   ok: number,
   desconocidos: number
 ): string {
+  const total = vencidos + proximos + ok + desconocidos;
   return `
-    <!-- Filtros de Urgencia -->
-    <div class="filtro-tabs">
-      <button class="tab-btn ${state.filtroEstado === 'todos' ? 'activo' : ''}" data-filtro="todos">
-        Todos (${vencidos + proximos + ok + desconocidos})
-      </button>
-      <button class="tab-btn ${state.filtroEstado === 'vencido' ? 'activo' : ''}" data-filtro="vencido">
-        ⚠ Vencidos <span class="count-badge vencido">${vencidos}</span>
-      </button>
-      <button class="tab-btn ${state.filtroEstado === 'proximo' ? 'activo' : ''}" data-filtro="proximo">
-        ⏱ Próximos <span class="count-badge proximo">${proximos}</span>
-      </button>
-      <button class="tab-btn ${state.filtroEstado === 'ok' ? 'activo' : ''}" data-filtro="ok">
-        ✔ Al día <span class="count-badge ok">${ok}</span>
-      </button>
-      <button class="tab-btn ${state.filtroEstado === 'desconocido' ? 'activo' : ''}" data-filtro="desconocido">
-        ❔ Sin registro <span class="count-badge desconocido">${desconocidos}</span>
-      </button>
-    </div>
-
     <!-- Buscador -->
-    <div class="search-box">
+    <div class="search-wrap">
+      <span class="search-icon">${svgIcon.search}</span>
       <input
         type="search"
         id="input-busqueda"
@@ -568,89 +652,113 @@ function renderTabPlan(
       />
     </div>
 
-    <!-- Lista de Ítems del Plan -->
-    <div style="margin-top: 10px;">
-      ${items.length === 0 ? `
-        <div class="card empty-state">
-          No se encontraron ítems de mantenimiento para este filtro.
-        </div>
-      ` : items.map(({ item, estado, intKm, intMeses }) => {
-        const seleccionado = state.itemsSeleccionados.has(item.id);
-        const estadoSafe = safeClass(estado, ['vencido', 'proximo', 'ok', 'desconocido'], 'desconocido');
-        const kmRestantes = item.ultimaVezKm !== undefined && item.ultimaVezKm !== null
-          ? intKm - (state.sesion!.snapshot.vehiculo.kilometrajeActual - item.ultimaVezKm)
-          : null;
-
-        let etiquetaKm = `Cada ${formatearNumero(intKm)} km`;
-        if (intMeses) etiquetaKm += ` o ${intMeses} meses`;
-
-        let textoDetalle = '';
-        if (estado === 'vencido' && kmRestantes !== null && kmRestantes < 0) {
-          textoDetalle = `Vencido hace ${formatearNumero(Math.abs(kmRestantes))} km`;
-        } else if (estado === 'proximo' && kmRestantes !== null) {
-          textoDetalle = `Faltan ${formatearNumero(kmRestantes)} km`;
-        } else if (estado === 'ok') {
-          textoDetalle = kmRestantes !== null ? `Al día (faltan ${formatearNumero(kmRestantes)} km)` : 'Al día';
-        } else {
-          textoDetalle = 'Sin registro previo de cambio';
-        }
-
-        return `
-          <div class="checklist-item ${seleccionado ? 'seleccionado' : ''}" data-item-id="${esc(item.id)}">
-            <div class="checkbox-custom">
-              ${seleccionado ? '✔' : ''}
-            </div>
-            <div style="flex: 1; min-width: 0;">
-              <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;">
-                <span class="item-desc">${esc(item.descripcion)}</span>
-                <span class="estado-pill estado-${estadoSafe}">
-                  ${estado === 'vencido' ? '⚠ Vencido' : estado === 'proximo' ? '⏱ Próximo' : estado === 'ok' ? '✔ Al día' : '❔ Sin registro'}
-                </span>
-              </div>
-              <div class="item-meta" style="margin-top: 4px;">
-                <span>${esc(etiquetaKm)}</span>
-                <span style="font-weight: 600; color: ${estado === 'vencido' ? '#FCA5A5' : estado === 'proximo' ? '#FCD34D' : 'inherit'};">
-                  ${esc(textoDetalle)}
-                </span>
-              </div>
-              ${item.esVigilanciaSwap ? `
-                <div style="margin-top: 4px;">
-                  <span class="chip chip-swap" style="font-size: 11px; padding: 2px 8px;">Vigilancia Swap</span>
-                </div>
-              ` : ''}
-            </div>
-          </div>
-        `;
-      }).join('')}
+    <!-- Filtros discretos -->
+    <div class="filtro-chips">
+      <button class="chip-btn tab-btn ${state.filtroEstado === 'todos' ? 'activo' : ''}" data-filtro="todos">
+        Todos <span class="tabular">(${total})</span>
+      </button>
+      <button class="chip-btn tab-btn ${state.filtroEstado === 'vencido' ? 'activo' : ''}" data-filtro="vencido">
+        <span class="dot dot-vencido"></span> Vencidos <span class="tabular">(${vencidos})</span>
+      </button>
+      <button class="chip-btn tab-btn ${state.filtroEstado === 'proximo' ? 'activo' : ''}" data-filtro="proximo">
+        <span class="dot dot-proximo"></span> Próximos <span class="tabular">(${proximos})</span>
+      </button>
+      <button class="chip-btn tab-btn ${state.filtroEstado === 'ok' ? 'activo' : ''}" data-filtro="ok">
+        <span class="dot dot-ok"></span> Al día <span class="tabular">(${ok})</span>
+      </button>
+      <button class="chip-btn tab-btn ${state.filtroEstado === 'desconocido' ? 'activo' : ''}" data-filtro="desconocido">
+        <span class="dot dot-desconocido"></span> Sin registro <span class="tabular">(${desconocidos})</span>
+      </button>
     </div>
+
+    <!-- Lista agrupada -->
+    ${items.length === 0 ? `
+      <div class="card empty-state">
+        No se encontraron ítems de mantenimiento para este filtro.
+      </div>
+    ` : `
+      <div class="grouped-card">
+        ${items.map(({ item, estado, intKm, intMeses }) => {
+          const seleccionado = state.itemsSeleccionados.has(item.id);
+          const estadoSafe = safeClass(estado, ['vencido', 'proximo', 'ok', 'desconocido'], 'desconocido');
+          const kmRestantes = item.ultimaVezKm !== undefined && item.ultimaVezKm !== null
+            ? intKm - (state.sesion!.snapshot.vehiculo.kilometrajeActual - item.ultimaVezKm)
+            : null;
+
+          let etiquetaKm = `Cada ${formatearNumero(intKm)} km`;
+          if (intMeses) etiquetaKm += ` · ${intMeses} m`;
+
+          let textoDetalle = '';
+          if (estado === 'vencido' && kmRestantes !== null && kmRestantes < 0) {
+            textoDetalle = `Vencido hace ${formatearNumero(Math.abs(kmRestantes))} km`;
+          } else if (estado === 'proximo' && kmRestantes !== null) {
+            textoDetalle = `Faltan ${formatearNumero(kmRestantes)} km`;
+          } else if (estado === 'ok') {
+            textoDetalle = kmRestantes !== null ? `Faltan ${formatearNumero(kmRestantes)} km` : 'Al día';
+          } else {
+            textoDetalle = 'Sin registro previo';
+          }
+
+          const etiquetaEstado = estado === 'vencido'
+            ? 'Vencido'
+            : estado === 'proximo'
+              ? 'Próximo'
+              : estado === 'ok'
+                ? 'Al día'
+                : 'Sin registro';
+
+          return `
+            <div class="checklist-row checklist-item ${seleccionado ? 'seleccionado' : ''}" data-item-id="${esc(item.id)}">
+              <div class="check-circle">
+                ${seleccionado ? svgIcon.check : ''}
+              </div>
+              <div style="flex: 1; min-width: 0;">
+                <div class="item-head">
+                  <span class="item-desc">${esc(item.descripcion)}</span>
+                  <span class="estado-pill estado-${estadoSafe}">${etiquetaEstado}</span>
+                </div>
+                <div class="item-meta tabular">
+                  <span>${esc(etiquetaKm)}</span>
+                  <span style="font-weight: 500; color: ${estado === 'vencido' ? 'var(--danger)' : estado === 'proximo' ? 'var(--warn)' : 'var(--text-muted)'};">
+                    ${esc(textoDetalle)}
+                  </span>
+                </div>
+                ${item.esVigilanciaSwap ? `
+                  <div style="margin-top: 6px;">
+                    <span class="chip-quiet chip-swap">Vigilancia Swap</span>
+                  </div>
+                ` : ''}
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `}
   `;
 }
 
 function renderTabHistorial(historial: any[]): string {
   return `
-    <div style="display: flex; flex-direction: column; gap: 12px; margin-top: 10px;">
+    <div class="grouped-card">
       ${historial.map((reg) => `
-        <div class="card" style="margin-bottom: 0;">
-          <div style="display: flex; justify-content: space-between; align-items: flex-start;">
+        <div class="grouped-section">
+          <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;">
             <div>
-              <div style="font-weight: 700; font-size: 16px;">${esc(formatearKm(reg.kilometraje))}</div>
-              <div style="font-size: 12px; color: var(--text-muted);">${esc(reg.fecha)} ${reg.taller ? `· ${esc(reg.taller)}` : ''}</div>
+              <div class="tabular" style="font-weight: 600; font-size: 15px;">${esc(formatearKm(reg.kilometraje))}</div>
+              <div class="tabular" style="font-size: 12.5px; color: var(--text-muted);">${esc(reg.fecha)}${reg.taller ? ` · ${esc(reg.taller)}` : ''}</div>
             </div>
-            <span class="estado-pill estado-ok" style="font-size: 10px;">
-              ${reg.nivelVerificacion === 'selladoTaller' ? 'Nivel 3 · Sellado Taller' : 'Nivel 1 · Propietario'}
+            <span class="estado-pill estado-ok">
+              ${reg.nivelVerificacion === 'selladoTaller' ? 'Sellado taller' : 'Propietario'}
             </span>
           </div>
 
-          <div style="margin-top: 10px; border-top: 1px solid var(--border); padding-top: 8px;">
-            <div style="font-size: 12px; font-weight: 600; color: var(--text-muted); margin-bottom: 4px;">Trabajos realizados:</div>
-            <ul style="padding-left: 18px; font-size: 13px;">
-              ${(Array.isArray(reg.items) ? reg.items : []).map((it: any) => `<li>${esc(it.descripcion)}</li>`).join('')}
-            </ul>
-          </div>
+          <ul style="margin-top: 8px; padding-left: 18px; font-size: 13.5px; color: var(--text);">
+            ${(Array.isArray(reg.items) ? reg.items : []).map((it: any) => `<li>${esc(it.descripcion)}</li>`).join('')}
+          </ul>
 
           ${reg.costo ? `
-            <div style="margin-top: 8px; font-size: 13px; font-weight: 600; color: var(--primary);">
-              Costo: ${esc(formatearCop(reg.costo))}
+            <div class="tabular" style="margin-top: 8px; font-size: 13px; font-weight: 600; color: var(--text-muted);">
+              Total: ${esc(formatearCop(reg.costo))}
             </div>
           ` : ''}
         </div>
@@ -664,14 +772,15 @@ function renderModalPropuesta(): string {
     return `
       <div class="modal-overlay">
         <div class="modal-content">
+          <div class="drag-handle"></div>
           <div class="success-card">
-            <div class="success-icon">✔</div>
-            <h2 class="success-title">¡Propuesta Enviada!</h2>
-            <p class="success-desc">
-              Tu propuesta de servicio fue enviada con éxito. El dueño del vehículo recibirá la notificación en su app para revisarla y sellarla como <strong>Nivel 3 (Sellado por taller)</strong>.
+            <div class="success-icon">${svgIcon.checkLg}</div>
+            <h2 class="ingreso-title" style="margin-bottom: 8px;">Propuesta enviada</h2>
+            <p class="ingreso-desc" style="margin-bottom: 22px;">
+              El propietario recibió tu reporte en su app para revisarlo y sellarlo en el historial técnico.
             </p>
             <button id="btn-cerrar-exito" class="btn btn-primary btn-block">
-              Volver a la Ficha Técnica
+              Volver a la ficha
             </button>
           </div>
         </div>
@@ -687,29 +796,27 @@ function renderModalPropuesta(): string {
   return `
     <div class="modal-overlay">
       <div class="modal-content">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
-          <h2 style="font-family: var(--font-heading); font-size: 20px;">Registrar Servicio Realizado</h2>
-          <button id="btn-cerrar-modal" class="btn btn-outline btn-sm" style="padding: 4px 10px; font-size: 18px;">✕</button>
+        <div class="drag-handle"></div>
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+          <h2 style="font-size: 18px; font-weight: 700; letter-spacing: -0.3px;">Registrar servicio</h2>
+          <button id="btn-cerrar-modal" class="icon-btn-close" type="button" aria-label="Cerrar">${svgIcon.close}</button>
         </div>
 
-        <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 18px;">
-          Esta información se enviará al dueño del vehículo para sellar el mantenimiento en el historial técnico.
+        <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 16px;">
+          Se enviará al dueño para aprobarlo y actualizar el historial del vehículo.
         </p>
 
         ${state.propuestaError ? `
-          <div class="error-box">
-            ${esc(state.propuestaError)}
-          </div>
+          <div class="error-box">${esc(state.propuestaError)}</div>
         ` : ''}
 
-        <!-- Kilometraje y Fecha -->
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+        <div class="grid-2">
           <div class="form-group">
-            <label class="form-label">Odómetro del servicio (km)*</label>
+            <label class="form-label">Odómetro (km)*</label>
             <input
               type="number"
               id="input-propuesta-km"
-              class="form-input"
+              class="form-input tabular"
               value="${esc(state.kmServicio)}"
               min="${esc(vehiculoKm)}"
               step="1"
@@ -718,11 +825,11 @@ function renderModalPropuesta(): string {
           </div>
 
           <div class="form-group">
-            <label class="form-label">Fecha del servicio*</label>
+            <label class="form-label">Fecha*</label>
             <input
               type="date"
               id="input-propuesta-fecha"
-              class="form-input"
+              class="form-input tabular"
               value="${esc(state.fechaServicio)}"
               max="${esc(new Date().toISOString().split('T')[0])}"
               required
@@ -731,46 +838,45 @@ function renderModalPropuesta(): string {
         </div>
 
         ${esSaltoMayor ? `
-          <div class="warn-box" style="margin-bottom: 14px;">
-            ⚠ <strong>Aviso:</strong> El kilometraje ingresado (${esc(formatearKm(kmActualNum))}) es significativamente superior al odómetro previo (${esc(formatearKm(vehiculoKm))}). Verifica el tablero.
+          <div class="warn-box">
+            El kilometraje ingresado (${esc(formatearKm(kmActualNum))}) supera ampliamente el previo (${esc(formatearKm(vehiculoKm))}). Verifica el tablero.
           </div>
         ` : ''}
 
-        <!-- Trabajos incluidos -->
         <div class="form-group">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-            <label class="form-label" style="margin-bottom: 0;">Trabajos realizados (${itemsArray.length})*</label>
-            <button id="btn-toggle-extra" class="btn btn-outline btn-sm" type="button">
-              ＋ Otro trabajo
+            <label class="form-label" style="margin-bottom: 0;">Trabajos realizados (${itemsArray.length})</label>
+            <button id="btn-toggle-extra" class="btn btn-secondary btn-sm" type="button">
+              ${svgIcon.plus}<span>Adicional</span>
             </button>
           </div>
 
           ${state.mostrarFormExtra ? `
             <div class="extra-item-form">
-              <div style="font-weight: 700; font-size: 13px; margin-bottom: 8px;">Agregar trabajo adicional:</div>
-              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px;">
+              <div class="grid-2" style="margin-bottom: 8px;">
                 <select id="select-extra-cat" class="form-select">
                   <option value="motor">Motor</option>
                   <option value="transmision">Transmisión</option>
                   <option value="frenos">Frenos</option>
                   <option value="refrigeracion">Refrigeración</option>
+                  <option value="diferencial">Diferencial</option>
                   <option value="suspension">Suspensión</option>
                   <option value="electrico">Eléctrico</option>
                   <option value="escape">Escape</option>
                   <option value="inspeccion">Inspección</option>
                 </select>
                 <select id="select-extra-comp" class="form-select">
-                  <option value="motor">Aplica a: Motor</option>
-                  <option value="transmision">Aplica a: Transmisión</option>
-                  <option value="frenos">Aplica a: Frenos</option>
-                  <option value="suspension">Aplica a: Suspensión</option>
-                  <option value="otro">Aplica a: Otro</option>
+                  <option value="motor">Componente: Motor</option>
+                  <option value="transmision">Componente: Transmisión</option>
+                  <option value="frenos">Componente: Frenos</option>
+                  <option value="suspension">Componente: Suspensión</option>
+                  <option value="otro">Componente: Otro</option>
                 </select>
               </div>
               <input
                 type="text"
                 id="input-extra-desc"
-                placeholder="Descripción del trabajo (ej: Cambio de correa accesoria)..."
+                placeholder="Descripción (ej: Cambio correa accesoria)..."
                 class="form-input"
                 style="margin-bottom: 8px;"
                 value="${esc(state.extraDescripcion)}"
@@ -783,39 +889,38 @@ function renderModalPropuesta(): string {
           ` : ''}
 
           ${itemsArray.length === 0 ? `
-            <div style="background: var(--surface-card); border: 1px dashed var(--border); padding: 14px; border-radius: var(--radius-sm); text-align: center; color: var(--text-muted); font-size: 13px;">
-              No has seleccionado ningún trabajo del plan ni agregado trabajos adicionales.
+            <div class="empty-state" style="border: 1px dashed var(--hairline); border-radius: 12px; padding: 14px;">
+              Marca ítems de la lista o agrega un trabajo adicional.
             </div>
           ` : `
-            <div style="display: flex; flex-direction: column; gap: 6px; max-height: 200px; overflow-y: auto;">
+            <div class="selected-list">
               ${itemsArray.map(([id, it]) => `
-                <div style="display: flex; justify-content: space-between; align-items: center; background: var(--surface-card); padding: 8px 12px; border-radius: var(--radius-sm); font-size: 13px; border: 1px solid var(--border);">
+                <div class="selected-row">
                   <div>
                     <span style="font-weight: 600;">${esc(it.descripcion)}</span>
-                    <span style="font-size: 11px; color: var(--text-muted); margin-left: 6px;">[${esc(it.categoria)}]</span>
+                    <span style="font-size: 11.5px; color: var(--text-muted); margin-left: 6px;">${esc(it.categoria)}</span>
                   </div>
-                  <button class="btn-eliminar-item" data-id="${esc(id)}" style="background: none; border: none; color: var(--danger); cursor: pointer; font-size: 15px; padding: 2px 6px;">✕</button>
+                  <button class="btn-eliminar-item icon-btn-close" type="button" data-id="${esc(id)}" aria-label="Quitar">${svgIcon.close}</button>
                 </div>
               `).join('')}
             </div>
           `}
         </div>
 
-        <!-- Taller y Mecánico -->
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+        <div class="grid-2">
           <div class="form-group">
-            <label class="form-label">Nombre del taller</label>
+            <label class="form-label">Taller</label>
             <input
               type="text"
               id="input-propuesta-taller"
-              placeholder="Ej: AutoMotors Bogotá"
+              placeholder="Ej: AutoMotors"
               class="form-input"
               value="${esc(state.taller)}"
             />
           </div>
 
           <div class="form-group">
-            <label class="form-label">Mecánico responsable</label>
+            <label class="form-label">Mecánico</label>
             <input
               type="text"
               id="input-propuesta-mecanico"
@@ -826,41 +931,39 @@ function renderModalPropuesta(): string {
           </div>
         </div>
 
-        <!-- Costo COP -->
         <div class="form-group">
-          <label class="form-label">Costo total del servicio (COP opcional)</label>
+          <label class="form-label">Costo total COP (opcional)</label>
           <input
             type="text"
             id="input-propuesta-costo"
             placeholder="$ 0"
-            class="form-input"
+            class="form-input tabular"
             value="${esc(state.costoTexto)}"
             inputmode="numeric"
           />
         </div>
 
-        <!-- Notas -->
         <div class="form-group">
-          <label class="form-label">Observaciones y recomendaciones técnicas</label>
+          <label class="form-label">Observaciones técnicas</label>
           <textarea
             id="input-propuesta-notas"
             class="form-textarea"
-            placeholder="Especificaciones de fluidos usados, estado general o recomendaciones para la próxima visita..."
+            placeholder="Fluidos utilizados, hallazgos o recomendaciones..."
           >${esc(state.notas)}</textarea>
         </div>
 
-        <!-- Acciones -->
-        <div style="display: flex; gap: 10px; margin-top: 20px;">
-          <button id="btn-cancelar-modal" class="btn btn-outline" style="flex: 1;">
+        <div style="display: flex; gap: 10px; margin-top: 18px;">
+          <button id="btn-cancelar-modal" class="btn btn-secondary" type="button" style="flex: 1;">
             Cancelar
           </button>
           <button
             id="btn-enviar-propuesta"
-            class="btn btn-success"
+            class="btn btn-primary"
+            type="button"
             style="flex: 2;"
             ${state.propuestaEnviando || itemsArray.length === 0 ? 'disabled' : ''}
           >
-            ${state.propuestaEnviando ? 'Enviando...' : 'Enviar al Dueño'}
+            ${state.propuestaEnviando ? 'Enviando...' : 'Enviar al dueño'}
           </button>
         </div>
       </div>
@@ -929,6 +1032,7 @@ function vincularEventosError() {
   });
 
   document.getElementById('btn-otro-codigo')?.addEventListener('click', () => {
+    detenerMonitorSesion();
     state.error = null;
     state.codigoOToken = null;
     const url = new URL(window.location.href);
@@ -959,8 +1063,17 @@ function vincularEventosFicha() {
   const inputBusqueda = document.getElementById('input-busqueda') as HTMLInputElement | null;
   if (inputBusqueda) {
     inputBusqueda.addEventListener('input', () => {
+      const selStart = inputBusqueda.selectionStart;
+      const selEnd = inputBusqueda.selectionEnd;
       state.busqueda = inputBusqueda.value;
       render();
+      const restored = document.getElementById('input-busqueda') as HTMLInputElement | null;
+      if (restored) {
+        restored.focus();
+        if (selStart !== null && selEnd !== null) {
+          restored.setSelectionRange(selStart, selEnd);
+        }
+      }
     });
   }
 
@@ -1089,6 +1202,12 @@ function vincularEventosModal() {
     enviarReporteServicio();
   });
 }
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    verificarEstadoSesion();
+  }
+});
 
 // Inicializar la aplicación
 inicializarDesdeUrl();

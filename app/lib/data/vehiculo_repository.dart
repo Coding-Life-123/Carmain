@@ -543,9 +543,16 @@ class VehiculoRepository {
   // ─────────────────────────── Mappers ───────────────────────────
 
   Vehiculo _rowToVehiculo(VehiculoRow r) {
+    final tipo = (r.tipoVehiculo >= 0 && r.tipoVehiculo < TipoVehiculo.values.length)
+        ? TipoVehiculo.values[r.tipoVehiculo]
+        : TipoVehiculo.automovil;
+    final dt = (r.drivetrain >= 0 && r.drivetrain < Drivetrain.values.length)
+        ? Drivetrain.values[r.drivetrain]
+        : Drivetrain.defectoParaTipo(tipo);
     return Vehiculo(
       id: r.id,
       propietarioId: r.propietarioId,
+      tipoVehiculo: tipo,
       marca: r.marca,
       modelo: r.modelo,
       anio: r.anio,
@@ -553,7 +560,7 @@ class VehiculoRepository {
       vin: r.vin,
       placa: r.placa,
       fechaMatricula: r.fechaMatricula,
-      drivetrain: Drivetrain.values[r.drivetrain],
+      drivetrain: dt,
       motor: Motor.fromJson(jsonDecode(r.motorJson) as Map<String, dynamic>),
       transmision: Transmision.fromJson(
           jsonDecode(r.transmisionJson) as Map<String, dynamic>),
@@ -573,6 +580,7 @@ class VehiculoRepository {
     return VehiculosCompanion(
       id: Value(v.id),
       propietarioId: Value(v.propietarioId),
+      tipoVehiculo: Value(v.tipoVehiculo.index),
       marca: Value(v.marca),
       modelo: Value(v.modelo),
       anio: Value(v.anio),

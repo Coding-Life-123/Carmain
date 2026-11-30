@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"net/http"
@@ -466,11 +467,12 @@ func TestRutaWebMecanicoPublicaConCSP(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("/m esperado status 200, got %d", w.Code)
 	}
-	if !strings.Contains(w.Body.String(), "<title>CarMain · Ficha de Taller</title>") {
+	if !strings.Contains(w.Body.String(), "<title>CarMain · Portal de Taller</title>") {
 		t.Errorf("html de /m no contiene título esperado")
 	}
-	if !strings.Contains(w.Header().Get("Content-Security-Policy"), "script-src 'self'") {
-		t.Errorf("CSP esperada en /m, got %q", w.Header().Get("Content-Security-Policy"))
+	csp := w.Header().Get("Content-Security-Policy")
+	if !strings.Contains(csp, "script-src 'self'") || !strings.Contains(csp, "font-src 'self'") || strings.Contains(csp, "fonts.googleapis.com") {
+		t.Errorf("CSP estricta esperada en /m, got %q", csp)
 	}
 
 	wToken := pedirJSON(r, http.MethodGet, "/m?s=1234567890abcdef", "", "")
@@ -559,5 +561,121 @@ func TestCuentasYTopesEnRouter(t *testing.T) {
 	}
 	if wPostRev := pedirConBearer(r, http.MethodGet, "/api/cuenta", "secreta", respPlus.Token, ""); wPostRev.Code != http.StatusUnauthorized {
 		t.Errorf("token tras revocacion global esperado 401, got %d", wPostRev.Code)
+	}
+}
+
+func TestSSESesionEventosEmiteRevocadaAlInstante(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "")
+	store, err := cuentas.NewStore("")
+	if err != nil {
+		t.Fatalf("NewStore error: %v", err)
+	}
+	r := nuevoRouterConCuentas("secreta", seguridad.NewRateLimiter(60, time.Minute), store)
+	tok := registrarYToken(t, r, "secreta", "sse-rev@carmain.test")
+
+	wCreate := pedirConBearer(r, http.MethodPost, "/api/sesion", "secreta", tok, `{"vehiculoId":"car-sse","duracionSegundos":3600}`)
+	if wCreate.Code != http.StatusCreated {
+		t.Fatalf("crear sesion esperado 201, got %d: %s", wCreate.Code, wCreate.Body.String())
+	}
+	var creada struct {
+		Codigo     string `json:"codigo"`
+		TokenLargo string `json:"tokenLargo"`
+	}
+	if err := json.Unmarshal(wCreate.Body.Bytes(), &creada); err != nil {
+		t.Fatalf("unmarshal sesion: %v", err)
+	}
+
+	ts := httptest.NewServer(r)
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL + "/api/sesion/" + creada.TokenLargo + "/eventos")
+	if err != nil {
+		t.Fatalf("GET eventos error: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("esperado 200 SSE, got %d", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "text/event-stream") {
+		t.Fatalf("Content-Type SSE inesperado: %q", ct)
+	}
+
+	lineas := make(chan string, 16)
+	go func() {
+		sc := bufio.NewScanner(resp.Body)
+		for sc.Scan() {
+			lineas <- sc.Text()
+		}
+		close(lineas)
+	}()
+
+	// Esperar evento inicial 'event: activa'
+	vistoActiva := false
+	deadlineActiva := time.After(2 * time.Second)
+	for !vistoActiva {
+		select {
+		case l, ok := <-lineas:
+			if !ok {
+				t.Fatal("stream SSE cerró antes de emitir 'activa'")
+			}
+			if strings.Contains(l, "event: activa") {
+				vistoActiva = true
+			}
+		case <-deadlineActiva:
+			t.Fatal("timeout esperando evento inicial 'activa'")
+		}
+	}
+
+	// Revocar desde el endpoint autenticado del dueño
+	wRev := pedirConBearer(r, http.MethodDelete, "/api/sesion/"+creada.Codigo, "secreta", tok, "")
+	if wRev.Code != http.StatusOK {
+		t.Fatalf("DELETE sesion esperado 200, got %d: %s", wRev.Code, wRev.Body.String())
+	}
+
+	// Debe emitir 'event: revocada' inmediatamente
+	vistoRevocada := false
+	deadlineRev := time.After(2 * time.Second)
+	for !vistoRevocada {
+		select {
+		case l, ok := <-lineas:
+			if !ok {
+				t.Fatal("stream SSE cerró sin emitir 'event: revocada'")
+			}
+			if strings.Contains(l, "event: revocada") {
+				vistoRevocada = true
+			}
+		case <-deadlineRev:
+			t.Fatal("timeout esperando 'event: revocada' tras revocar en servidor")
+		}
+	}
+}
+
+func TestPlanYMotorizacionMotocicletaEnRouter(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "")
+	store, err := cuentas.NewStore("")
+	if err != nil {
+		t.Fatalf("NewStore error: %v", err)
+	}
+	r := nuevoRouterConCuentas("secreta", seguridad.NewRateLimiter(60, time.Minute), store)
+	tok := registrarYToken(t, r, "secreta", "moto-test@carmain.test")
+
+	// Plan moto con CADENA funciona (fallback sin Gemini key)
+	wMoto := pedirConBearer(r, http.MethodGet,
+		"/api/plan?tipoVehiculo=motocicleta&marca=Yamaha&modelo=MT-07&anio=2023&drivetrain=CADENA&motorCodigo=CP2&transCodigo=6MT&cilindrada=0.689",
+		"secreta", tok, "")
+	if wMoto.Code != http.StatusOK {
+		t.Fatalf("plan motocicleta esperado 200, got %d: %s", wMoto.Code, wMoto.Body.String())
+	}
+	if !strings.Contains(wMoto.Body.String(), "cadena-lubricacion") {
+		t.Errorf("plan motocicleta CADENA debe incluir cadena-lubricacion: %s", wMoto.Body.String())
+	}
+
+	// tipoVehiculo inválido -> 400
+	wInv := pedirConBearer(r, http.MethodGet,
+		"/api/plan?tipoVehiculo=avion&marca=Yamaha&modelo=MT-07&anio=2023&drivetrain=CADENA&motorCodigo=CP2&transCodigo=6MT",
+		"secreta", tok, "")
+	if wInv.Code != http.StatusBadRequest {
+		t.Errorf("tipoVehiculo inválido esperado 400, got %d", wInv.Code)
 	}
 }

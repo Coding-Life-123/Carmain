@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -20,7 +21,8 @@ final propuestasPendientesProvider =
   return await ref.watch(repositoryProvider).getPropuestasPendientes(vehiculoId);
 });
 
-/// Sincroniza las propuestas pendientes que hayan quedado en el buzón remoto del servidor.
+/// Sincroniza las propuestas pendientes que hayan quedado en el buzón remoto del servidor
+/// y depura localmente sesiones que ya expiraron o fueron desactivadas en el servidor (404).
 final sincronizarPropuestasRemotasProvider =
     FutureProvider.family<int, String>((ref, vehiculoId) async {
   if (ref.read(sharedPreferencesProvider) != null &&
@@ -32,6 +34,7 @@ final sincronizarPropuestasRemotasProvider =
   final sesiones = await repo.getSesionesActivas(vehiculoId);
 
   var nuevas = 0;
+  var desactivadas = 0;
   for (final s in sesiones) {
     try {
       final propuestasRemotas = await api.obtenerPropuestasPendientes(s.id);
@@ -53,11 +56,20 @@ final sincronizarPropuestasRemotasProvider =
         // Vaciamos el buzón del servidor para no reimportarlas ni quedar encallados en corruptas.
         await api.confirmarPropuestas(s.id);
       }
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 404) {
+        await repo.revocarSesionMecanico(s.id);
+        desactivadas++;
+      }
+      // Otros errores (offline, timeout) se omiten para mantener operación local-first.
     } catch (_) {
       // Si el servidor no responde o no hay red, continuamos silenciosamente (local-first)
     }
   }
 
+  if (desactivadas > 0) {
+    ref.invalidate(sesionesActivasProvider(vehiculoId));
+  }
   if (nuevas > 0) {
     ref.invalidate(propuestasPendientesProvider(vehiculoId));
   }

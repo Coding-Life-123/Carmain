@@ -66,8 +66,12 @@ func (g *Coalescer[T]) Do(key string, fn func() (T, error)) (T, error) {
 
 // generarClave produce una clave hash determinista para una configuración completa de vehículo.
 func generarClave(c shared.ConfigVehiculo) string {
-	raw := fmt.Sprintf("%s|%s|%d|%s|%s|%s|%s|%t|%s|%t|%s|%s|%.2f|%d|%s|%d|%d|%s|%d",
-		c.Marca, c.Modelo, c.Anio, c.Trim, c.Drivetrain, c.MotorCodigo, c.TransCodigo,
+	tipo := normalizarTipoVehiculo(c.TipoVehiculo)
+	if tipo == "" {
+		tipo = "automovil"
+	}
+	raw := fmt.Sprintf("%s|%s|%s|%d|%s|%s|%s|%s|%t|%s|%t|%s|%s|%.2f|%d|%s|%d|%d|%s|%d",
+		tipo, c.Marca, c.Modelo, c.Anio, c.Trim, c.Drivetrain, c.MotorCodigo, c.TransCodigo,
 		c.MotorEsSwap, c.MotorOriginal, c.TransEsSwap, c.TransOriginal,
 		c.Combustible, valorFloat(c.Cilindrada), valorInt(c.Cilindros), c.Aspiracion,
 		valorInt(c.PotenciaHP), valorInt(c.TorqueNm), c.TransTipo, valorInt(c.TransMarchas))

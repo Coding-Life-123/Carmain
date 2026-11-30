@@ -16,6 +16,7 @@ abstract class Vehiculo with _$Vehiculo {
   const factory Vehiculo({
     required String id,
     required String propietarioId,
+    @Default(TipoVehiculo.automovil) TipoVehiculo tipoVehiculo,
     required String marca,
     required String modelo,
     required int anio,

@@ -11,6 +11,7 @@ enum SegmentoVehiculo {
   suvMedianaSedan,
   compactoEconomico,
   electrico,
+  motocicleta,
 }
 
 /// Parámetros de costo base y distancias de referencia por segmento.
@@ -97,6 +98,38 @@ class AnaliticaVehiculo {
 
     final texto = '$marca $modelo $trim $motorDesc';
     final norm = texto.replaceAll(RegExp(r'[\s\-_]+'), '');
+
+    // 0. Motocicletas (antes de reglas de automóviles/marcas premium como BMW/Ducati)
+    if (vehiculo.tipoVehiculo == TipoVehiculo.motocicleta) {
+      if (combustible == TipoCombustible.electrico) {
+        return const EstimacionSegmento(
+          segmento: SegmentoVehiculo.motocicleta,
+          nombreSegmento: 'Motocicleta Eléctrica',
+          costoAnualNormal: 380000.0,
+          costoAnualSevero: 550000.0,
+          kmReferenciaNormal: 8000.0,
+          kmReferenciaSevero: 12000.0,
+        );
+      }
+      if (cilindrada > 0.35 || potencia >= 35) {
+        return const EstimacionSegmento(
+          segmento: SegmentoVehiculo.motocicleta,
+          nombreSegmento: 'Motocicleta Mediano / Alto Cilindraje',
+          costoAnualNormal: 1350000.0,
+          costoAnualSevero: 2100000.0,
+          kmReferenciaNormal: 10000.0,
+          kmReferenciaSevero: 14000.0,
+        );
+      }
+      return const EstimacionSegmento(
+        segmento: SegmentoVehiculo.motocicleta,
+        nombreSegmento: 'Motocicleta Urbana / Bajo Cilindraje',
+        costoAnualNormal: 550000.0,
+        costoAnualSevero: 850000.0,
+        kmReferenciaNormal: 10000.0,
+        kmReferenciaSevero: 14000.0,
+      );
+    }
 
     // 1. Detección Heavy Duty / Comercial Pesado / Camiones / Gran Cilindrada
     // Ejemplos: Ford F-450, F-350, F-250, F-550 Super Duty; Silverado/Sierra 2500/3500 HD;

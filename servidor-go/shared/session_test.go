@@ -140,3 +140,34 @@ func TestLimpiarExpiradas(t *testing.T) {
 		t.Fatalf("se esperaban al menos 2 entradas eliminadas, got %d", eliminadas)
 	}
 }
+
+func TestSuscribirRevocacionNotificaAlInstante(t *testing.T) {
+	m := &ManejadorSesiones{
+		sesiones: make(map[string]*SesionRelay),
+	}
+
+	s, err := m.CrearParaCuenta("LIVE01", "veh-1", "cta-1", 1, "dev-1", 1*time.Hour, nil)
+	if err != nil {
+		t.Fatalf("CrearParaCuenta error: %v", err)
+	}
+
+	cod, _, ch, cancelar, ok := m.SuscribirRevocacion(s.TokenLargo)
+	if !ok || cod != s.Codigo {
+		t.Fatalf("esperada suscripción activa para %s, got ok=%v cod=%q", s.Codigo, ok, cod)
+	}
+	defer cancelar()
+
+	if _, encontrada, autorizada := m.RevocarPorCuenta(s.Codigo, "cta-1"); !encontrada || !autorizada {
+		t.Fatalf("RevocarPorCuenta falló: encontrada=%v autorizada=%v", encontrada, autorizada)
+	}
+
+	select {
+	case <-ch:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("el observador no fue notificado inmediatamente al revocar")
+	}
+
+	if _, _, _, _, ok2 := m.SuscribirRevocacion(s.TokenLargo); ok2 {
+		t.Fatal("no debe permitir suscribirse a una sesión ya revocada")
+	}
+}

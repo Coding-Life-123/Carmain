@@ -104,3 +104,69 @@ func TestPromptRestringeVocabularioCanonico(t *testing.T) {
 		t.Error("el prompt ofrece \"transfer-case\" en vez del canónico \"transferCase\"")
 	}
 }
+
+func TestSoporteMotocicletaPlanFallbackYSaneado(t *testing.T) {
+	for _, dt := range []string{"CADENA", "CORREA", "CARDAN"} {
+		cfg := shared.ConfigVehiculo{
+			TipoVehiculo: "motocicleta",
+			Marca:        "Yamaha",
+			Modelo:       "MT-07",
+			Anio:         2023,
+			Drivetrain:   dt,
+			MotorCodigo:  "CP2",
+			TransCodigo:  "6MT",
+		}
+		plan := planFallback(cfg)
+		if len(plan.Items) == 0 {
+			t.Fatalf("moto %s: plan vacío", dt)
+		}
+		ids := map[string]bool{}
+		for _, it := range plan.Items {
+			ids[it.ID] = true
+			if it.ID == "filtro-cabina" || it.ID == "neumaticos-rotacion" {
+				t.Errorf("moto %s no debe incluir ítem de automóvil %q", dt, it.ID)
+			}
+			if !categoriasValidas[it.Categoria] {
+				t.Errorf("moto %s: categoría inválida %q", dt, it.Categoria)
+			}
+			if !componentesValidos[it.ComponenteAplica] {
+				t.Errorf("moto %s: componente inválido %q", dt, it.ComponenteAplica)
+			}
+		}
+		switch dt {
+		case "CADENA":
+			if !ids["cadena-lubricacion"] || !ids["kit-arrastre"] {
+				t.Errorf("moto CADENA debe incluir cadena-lubricacion y kit-arrastre")
+			}
+		case "CORREA":
+			if !ids["correa-inspeccion"] || !ids["correa-reemplazo"] {
+				t.Errorf("moto CORREA debe incluir correa-inspeccion y correa-reemplazo")
+			}
+		case "CARDAN":
+			if !ids["cardan-fluido"] {
+				t.Errorf("moto CARDAN debe incluir cardan-fluido")
+			}
+		}
+
+		prompt := construirPrompt(cfg)
+		if strings.Contains(prompt, "filtro de cabina") {
+			t.Errorf("prompt moto no debe pedir filtro de cabina")
+		}
+		if !strings.Contains(prompt, "Motocicleta") || !strings.Contains(prompt, dt) {
+			t.Errorf("prompt moto debe especificar motocicleta y transmisión secundaria %s", dt)
+		}
+	}
+
+	// Saneado conserva intervalos de 500 km en moto, descarta < 1000 km en auto.
+	resp := planIAResponse{
+		Items: []shared.ItemMantenimiento{
+			{ID: "cad", Categoria: "transmision", Descripcion: "Lubricar cadena", ComponenteAplica: "transmision", IntervaloKm: 500, Confianza: "alta"},
+		},
+	}
+	if sanearPlanRespPara(&resp, "automovil") {
+		t.Error("en automovil 500 km debe descartarse")
+	}
+	if !sanearPlanRespPara(&resp, "motocicleta") || len(resp.Items) != 1 {
+		t.Error("en motocicleta 500 km debe conservarse")
+	}
+}

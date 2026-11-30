@@ -60,14 +60,22 @@ func truncarStr(s string, maxLen int) string {
 }
 
 func sanearPlanResp(resp *planIAResponse) bool {
+	return sanearPlanRespPara(resp, "automovil")
+}
+
+func sanearPlanRespPara(resp *planIAResponse, tipoVehiculo string) bool {
+	minIntervaloKm := 1000
+	if strings.EqualFold(tipoVehiculo, "motocicleta") {
+		minIntervaloKm = 300
+	}
 	itemsOk := make([]shared.ItemMantenimiento, 0, len(resp.Items))
 	for _, it := range resp.Items {
 		if len(itemsOk) >= 50 {
 			break
 		}
 		it.Descripcion = truncarStr(it.Descripcion, 240)
-		// Descartar intervalos fuera del rango mecánico plausible (1.000 km .. 250.000 km) (S-33).
-		if it.Descripcion == "" || it.IntervaloKm < 1000 || it.IntervaloKm > 250000 {
+		// Descartar intervalos fuera del rango mecánico plausible (300/1.000 km .. 250.000 km) (S-33).
+		if it.Descripcion == "" || it.IntervaloKm < minIntervaloKm || it.IntervaloKm > 250000 {
 			continue
 		}
 		if it.ID == "" {
@@ -171,7 +179,7 @@ func investigarConGeminiCtx(ctx context.Context, config shared.ConfigVehiculo) (
 	if err := json.Unmarshal([]byte(extraerJSON(texto)), &planResp); err != nil {
 		return nil, fmt.Errorf("error parseando JSON del plan: %w", err)
 	}
-	if !sanearPlanResp(&planResp) {
+	if !sanearPlanRespPara(&planResp, config.TipoVehiculo) {
 		return nil, fmt.Errorf("respuesta de Gemini sin ítems válidos tras validación")
 	}
 
@@ -209,6 +217,9 @@ func valorFloatStr(p *float64) string {
 // El consumidor valida contra enums estrictos — un valor fuera de estos
 // conjuntos hace que la app descarte o degrade el ítem.
 func construirPrompt(config shared.ConfigVehiculo) string {
+	if strings.EqualFold(config.TipoVehiculo, "motocicleta") {
+		return construirPromptMoto(config)
+	}
 	extraSwap := ""
 	if config.MotorEsSwap || config.TransEsSwap {
 		extraSwap = fmt.Sprintf(`
@@ -307,10 +318,105 @@ Consideraciones:
 	)
 }
 
+func construirPromptMoto(config shared.ConfigVehiculo) string {
+	extraSwap := ""
+	if config.MotorEsSwap || config.TransEsSwap {
+		extraSwap = fmt.Sprintf(`
+MOTOCICLETA MODIFICADA CON SWAP:
+- Motor Swap: %t (Código actual: %s, Código OEM original: %s)
+- Transmisión Swap: %t (Código actual: %s, Código OEM original: %s)
+- Combustible: %s, Cilindrada: %s L, Cilindros: %s, Aspiración: %s
+- Potencia estimada: %s HP, Torque estimado: %s Nm
+
+INSTRUCCIÓN ESPECIAL DE INGENIERÍA PARA SWAPS EN MOTOCICLETA:
+Evalúa la asimetría mecánica y cuellos de botella de este chasis frente al nuevo tren motriz según estos vectores:
+1. "torqueDiferencial": Esfuerzo de par sobre kit de arrastre (cadena, piñón, corona) o transmisión final (correa/cardán).
+2. "limiteTransmision": Fatiga de embrague y relación de caja frente al torque real.
+3. "disipacionTermica": Capacidad del radiador / enfriamiento por aire-aceite ante mayor potencia.
+4. "frenadoMasa": Capacidad de discos, pinzas y horquilla delantera OEM ante mayor velocidad/masa.
+5. "alimentacionCombustible": Caudal de bomba o calibración de inyección/carburación para evitar mezcla pobre.
+6. "soportesNvh": Torsión sobre anclajes adaptados del motor al chasis, basculante y alineación trasera.
+
+En el JSON incluye ítems preventivos de vigilancia ("esVigilanciaSwap": true) como re-torqueo de anclajes de motor y basculante, inspección de desgaste de arrastre/transmisión final y temperatura de operación, además de "alertasIngenieria".
+`,
+			config.MotorEsSwap, sanitizarCampoPrompt(config.MotorCodigo, 64), sanitizarCampoPrompt(config.MotorOriginal, 64),
+			config.TransEsSwap, sanitizarCampoPrompt(config.TransCodigo, 64), sanitizarCampoPrompt(config.TransOriginal, 64),
+			sanitizarCampoPrompt(config.Combustible, 24), valorFloatStr(config.Cilindrada), valorIntStr(config.Cilindros), sanitizarCampoPrompt(config.Aspiracion, 24),
+			valorIntStr(config.PotenciaHP), valorIntStr(config.TorqueNm),
+		)
+	}
+
+	transSecundaria := sanitizarCampoPrompt(config.Drivetrain, 16)
+	return fmt.Sprintf(`Eres un experto en mecánica e ingeniería de motocicletas. Genera un plan de mantenimiento preventivo realista para la siguiente motocicleta:
+
+- Tipo de vehículo: Motocicleta
+- Marca: %s
+- Modelo: %s
+- Año: %d
+- Trim / Versión: %s
+- Transmisión secundaria: %s
+- Código de motor: %s
+- Código de transmisión: %s
+%s
+Devuelve EXCLUSIVAMENTE un JSON válido (sin markdown, sin texto adicional) con esta estructura:
+
+{
+  "items": [
+    {
+      "id": "identificador-unico",
+      "categoria": "motor | transmision | frenos | refrigeracion | diferencial | suspension | neumaticos | electrico | escape | inspeccion",
+      "descripcion": "descripción clara del ítem",
+      "componenteAplica": "motor | transmision | diferencial | transferCase | frenos | suspension | otro",
+      "intervaloKm": 5000,
+      "intervaloMeses": 6,
+      "intervaloSeveroKm": 3000,
+      "fuente": "ia",
+      "confianza": "alta | media | baja",
+      "esVigilanciaSwap": false
+    }
+  ],
+  "alertasIngenieria": [
+    {
+      "id": "alerta-1",
+      "vector": "torqueDiferencial | limiteTransmision | disipacionTermica | frenadoMasa | alimentacionCombustible | soportesNvh",
+      "severidad": "alta | media | recomendacion",
+      "componenteAfectado": "nombre del componente",
+      "titulo": "título corto de la alerta",
+      "diagnostico": "explicación técnica del cuello de botella",
+      "recomendacionUpgrade": "recomendación de pieza reforzada o procedimiento"
+    }
+  ]
+}
+
+"categoria" y "componenteAplica" DEBEN ser exactamente uno de los valores listados (sin traducir, sin variantes). Guía de clasificación para motocicletas:
+- Aceite de motor, filtro de aceite, filtro de aire, bujías, holgura/calibración de válvulas → categoria "motor", componenteAplica "motor"
+- Limpieza/tensión/lubricación de cadena y kit de arrastre (piñón, corona, cadena) o inspección/cambio de correa o fluido de caja/embrague → categoria "transmision", componenteAplica "transmision"
+- Cambio de aceite de grupo final si usa CARDAN → categoria "diferencial", componenteAplica "diferencial"
+- Cambio de aceite de barras/horquillas y revisión de suspensión trasera → categoria "suspension", componenteAplica "suspension"
+- Pastillas, discos y líquido de frenos → categoria "frenos", componenteAplica "frenos"
+- Refrigerante (si aplica a este modelo) → categoria "refrigeracion", componenteAplica "motor"
+- Neumáticos (presión, desgaste y reemplazo) → categoria "neumaticos", componenteAplica "otro"
+- Batería, estator/regulador y luces → categoria "electrico", componenteAplica "otro"
+- Inspección general de cableado/guayas, tornillería y rodamientos de dirección → categoria "inspeccion", componenteAplica "otro"
+
+Consideraciones clave:
+- NO incluyas ítems exclusivos de automóvil (climatización de habitáculo ni rotación entre cuatro ruedas).
+- Adapta el servicio de transmisión secundaria a %s: CADENA requiere lubricación/tensión frecuente (p.ej. 500 km) y cambio de kit de arrastre; CORREA requiere inspección periódica; CARDAN requiere cambio de aceite de grupo final.
+- Si es una motocicleta refrigerada por aire/aceite o eléctrica, adapta los ítems (omite refrigerante o aceite de motor si es 100%% eléctrica).
+- "intervaloKm" es obligatorio (>= 300) y numérico en todos los ítems.
+- Asigna "confianza": "alta" | "media" | "baja" y "fuente": "ia" en todos los ítems.`,
+		sanitizarCampoPrompt(config.Marca, 64), sanitizarCampoPrompt(config.Modelo, 64), config.Anio, sanitizarCampoPrompt(config.Trim, 64),
+		transSecundaria, sanitizarCampoPrompt(config.MotorCodigo, 64), sanitizarCampoPrompt(config.TransCodigo, 64), extraSwap, transSecundaria,
+	)
+}
+
 // planFallback genera un plan de mantenimiento genérico cuando no hay API key
 // o la llamada a Gemini falla. Incluye los ítems más comunes con intervalos estándar
 // e ítems de vigilancia y alertas de ingeniería si el vehículo tiene swaps.
 func planFallback(config shared.ConfigVehiculo) *shared.PlanMantenimiento {
+	if strings.EqualFold(config.TipoVehiculo, "motocicleta") {
+		return planFallbackMoto(config)
+	}
 	meses12 := 12
 	meses24 := 24
 	meses6 := 6
@@ -542,6 +648,212 @@ func planFallback(config shared.ConfigVehiculo) *shared.PlanMantenimiento {
 			Titulo:               "Disipación térmica en vano motor",
 			Diagnostico:          "Mayor densidad de potencia requiere controlar picos de temperatura en aceite y refrigerante.",
 			RecomendacionUpgrade: "Radiador de aluminio de mayor capacidad y líquido refrigerante de alto rendimiento.",
+		})
+	}
+
+	return &shared.PlanMantenimiento{
+		ID:                uuid.NewString(),
+		Config:            config,
+		Version:           1,
+		FechaGeneracion:   time.Now(),
+		Items:             items,
+		AlertasIngenieria: alertas,
+	}
+}
+
+func planFallbackMoto(config shared.ConfigVehiculo) *shared.PlanMantenimiento {
+	mes1 := 1
+	meses6 := 6
+	meses12 := 12
+	meses24 := 24
+	meses48 := 48
+	kmSevero300 := 300
+	kmSevero3k := 3000
+	kmSevero6k := 6000
+	kmSevero10k := 10000
+	kmSevero15k := 15000
+
+	items := []shared.ItemMantenimiento{
+		{
+			ID:                "aceite-motor",
+			Categoria:         "motor",
+			Descripcion:       "Cambio de aceite de motor y filtro",
+			ComponenteAplica:  "motor",
+			IntervaloKm:       5000,
+			IntervaloMeses:    &meses6,
+			IntervaloSeveroKm: &kmSevero3k,
+			Fuente:            "ia",
+			Confianza:         "alta",
+		},
+		{
+			ID:                "filtro-aire",
+			Categoria:         "motor",
+			Descripcion:       "Limpieza o reemplazo de filtro de aire",
+			ComponenteAplica:  "motor",
+			IntervaloKm:       12000,
+			IntervaloMeses:    &meses12,
+			IntervaloSeveroKm: &kmSevero6k,
+			Fuente:            "ia",
+			Confianza:         "alta",
+		},
+		{
+			ID:               "bujias",
+			Categoria:        "motor",
+			Descripcion:      "Inspección y reemplazo de bujías",
+			ComponenteAplica: "motor",
+			IntervaloKm:      15000,
+			IntervaloMeses:   &meses24,
+			Fuente:           "ia",
+			Confianza:        "media",
+		},
+		{
+			ID:               "calibracion-valvulas",
+			Categoria:        "motor",
+			Descripcion:      "Inspección y ajuste de holgura de válvulas",
+			ComponenteAplica: "motor",
+			IntervaloKm:      24000,
+			IntervaloMeses:   &meses24,
+			Fuente:           "ia",
+			Confianza:        "media",
+		},
+		{
+			ID:                "frenos-pastillas",
+			Categoria:         "frenos",
+			Descripcion:       "Inspección y reemplazo de pastillas y discos de freno",
+			ComponenteAplica:  "frenos",
+			IntervaloKm:       15000,
+			IntervaloMeses:    &meses12,
+			IntervaloSeveroKm: &kmSevero10k,
+			Fuente:            "ia",
+			Confianza:         "media",
+		},
+		{
+			ID:               "frenos-fluido",
+			Categoria:        "frenos",
+			Descripcion:      "Cambio de líquido de frenos",
+			ComponenteAplica: "frenos",
+			IntervaloKm:      24000,
+			IntervaloMeses:   &meses24,
+			Fuente:           "ia",
+			Confianza:        "alta",
+		},
+		{
+			ID:               "horquillas-suspension",
+			Categoria:        "suspension",
+			Descripcion:      "Cambio de aceite de horquillas y revisión de retenes",
+			ComponenteAplica: "suspension",
+			IntervaloKm:      20000,
+			IntervaloMeses:   &meses24,
+			Fuente:           "ia",
+			Confianza:        "media",
+		},
+		{
+			ID:               "refrigerante",
+			Categoria:        "refrigeracion",
+			Descripcion:      "Inspección y cambio de refrigerante (si aplica)",
+			ComponenteAplica: "motor",
+			IntervaloKm:      24000,
+			IntervaloMeses:   &meses24,
+			Fuente:           "ia",
+			Confianza:        "media",
+		},
+		{
+			ID:               "bateria",
+			Categoria:        "electrico",
+			Descripcion:      "Revisión de batería y sistema de carga",
+			ComponenteAplica: "otro",
+			IntervaloKm:      15000,
+			IntervaloMeses:   &meses12,
+			Fuente:           "ia",
+			Confianza:        "media",
+		},
+	}
+
+	switch strings.ToUpper(strings.TrimSpace(config.Drivetrain)) {
+	case "CORREA":
+		items = append(items,
+			shared.ItemMantenimiento{
+				ID:               "correa-inspeccion",
+				Categoria:        "transmision",
+				Descripcion:      "Inspección de tensión y desgaste de correa de transmisión",
+				ComponenteAplica: "transmision",
+				IntervaloKm:      10000,
+				IntervaloMeses:   &meses12,
+				Fuente:           "ia",
+				Confianza:        "alta",
+			},
+			shared.ItemMantenimiento{
+				ID:               "correa-reemplazo",
+				Categoria:        "transmision",
+				Descripcion:      "Reemplazo de correa de transmisión secundaria",
+				ComponenteAplica: "transmision",
+				IntervaloKm:      40000,
+				IntervaloMeses:   &meses48,
+				Fuente:           "ia",
+				Confianza:        "media",
+			},
+		)
+	case "CARDAN":
+		items = append(items, shared.ItemMantenimiento{
+			ID:               "cardan-fluido",
+			Categoria:        "diferencial",
+			Descripcion:      "Cambio de aceite de transmisión final (cardán)",
+			ComponenteAplica: "diferencial",
+			IntervaloKm:      20000,
+			IntervaloMeses:   &meses24,
+			Fuente:           "ia",
+			Confianza:        "alta",
+		})
+	default:
+		items = append(items,
+			shared.ItemMantenimiento{
+				ID:                "cadena-lubricacion",
+				Categoria:         "transmision",
+				Descripcion:       "Limpieza, tensión y lubricación de cadena de transmisión",
+				ComponenteAplica:  "transmision",
+				IntervaloKm:       500,
+				IntervaloMeses:    &mes1,
+				IntervaloSeveroKm: &kmSevero300,
+				Fuente:            "ia",
+				Confianza:         "alta",
+			},
+			shared.ItemMantenimiento{
+				ID:                "kit-arrastre",
+				Categoria:         "transmision",
+				Descripcion:       "Inspección y reemplazo de kit de arrastre (piñón, corona y cadena)",
+				ComponenteAplica:  "transmision",
+				IntervaloKm:       20000,
+				IntervaloMeses:    &meses24,
+				IntervaloSeveroKm: &kmSevero15k,
+				Fuente:            "ia",
+				Confianza:         "media",
+			},
+		)
+	}
+
+	var alertas []shared.AlertaIngenieria
+	if config.MotorEsSwap || config.TransEsSwap {
+		items = append(items,
+			shared.ItemMantenimiento{
+				ID:               "swap-retorqueo-moto",
+				Categoria:        "inspeccion",
+				Descripcion:      "Re-torqueo de anclajes de motor, basculante y alineación de eje trasero",
+				ComponenteAplica: "otro",
+				IntervaloKm:      5000,
+				IntervaloMeses:   &meses6,
+				EsVigilanciaSwap: true,
+				Fuente:           "ia",
+				Confianza:        "alta",
+			},
+		)
+		alertas = append(alertas, shared.AlertaIngenieria{
+			ID:                   "alerta-arrastre-moto",
+			Vector:               "torqueDiferencial",
+			Severidad:            "alta",
+			ComponenteAfectado:   "Transmisión secundaria / Arrastre",
+			Titulo:               "Mayor exigencia torsional sobre kit de arrastre",
+			Diagnostico:          "El incremento de potencia y torque acelera el estiramiento de la cadena y el desgaste de piñón/corona.",
+			RecomendacionUpgrade: "Usar cadena sellada reforzada (O-Ring / X-Ring paso adecuado) y verificar tensión periódicamente.",
 		})
 	}
 

@@ -52,6 +52,7 @@ export interface SnapshotComponenteExtra {
 }
 
 export interface SnapshotVehiculo {
+  tipoVehiculo?: 'automovil' | 'motocicleta';
   marca: string;
   modelo: string;
   anio: number;

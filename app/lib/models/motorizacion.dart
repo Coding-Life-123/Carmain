@@ -105,12 +105,16 @@ class SugerenciasMotorizacion {
         drivetrain: _parseDrivetrain(json['drivetrain']),
       );
 
-  /// El contrato viaja con las etiquetas canónicas ('FWD'…'4WD'), no con
-  /// los nombres del enum Dart — y se acepta en cualquier capitalización.
+  /// El contrato viaja con etiquetas canónicas ('FWD'…'4WD', 'CADENA'…'CARDAN'),
+  /// aceptando también la etiqueta legible o cualquier capitalización.
   static Drivetrain? _parseDrivetrain(Object? valor) {
     if (valor is! String) return null;
+    final limpio = valor.trim().toLowerCase();
     for (final e in Drivetrain.values) {
-      if (e.label.toLowerCase() == valor.trim().toLowerCase()) return e;
+      if (e.apiValue.toLowerCase() == limpio ||
+          e.label.toLowerCase() == limpio) {
+        return e;
+      }
     }
     return null;
   }

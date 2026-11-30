@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
+import '../models/enums.dart';
 import '../models/motorizacion.dart';
 import '../models/plan_mantenimiento.dart';
 import '../models/plan_suscripcion.dart';
@@ -123,13 +124,14 @@ class ApiClient {
           ? Options(receiveTimeout: receiveTimeout)
           : null,
       queryParameters: {
+      'tipoVehiculo': vehiculo.tipoVehiculo.name,
       'marca': vehiculo.marca,
       'modelo': vehiculo.modelo,
       'anio': vehiculo.anio,
       'trim': vehiculo.trim,
-      // El contrato con Go usa las etiquetas canónicas (FWD|RWD|AWD|4WD),
-      // no el nombre del enum Dart ('fourWd').
-      'drivetrain': vehiculo.drivetrain.label,
+      // El contrato con Go usa las etiquetas canónicas ('FWD'…'4WD', 'CADENA'…'CARDAN'),
+      // no el nombre del enum Dart ('fourWd', 'cardan').
+      'drivetrain': vehiculo.drivetrain.apiValue,
       'motorCodigo': vehiculo.motor.codigo,
       'transCodigo': vehiculo.transmision.codigo,
       'motorEsSwap': (!vehiculo.motor.esOriginal).toString(),
@@ -174,12 +176,14 @@ class ApiClient {
   /// forma tolerante: opciones sin código o con valores fuera de los
   /// enums de la app se descartan/ignoran.
   Future<SugerenciasMotorizacion?> buscarMotorizacion({
+    TipoVehiculo tipoVehiculo = TipoVehiculo.automovil,
     required String marca,
     required String modelo,
     required int anio,
     String? trim,
   }) async {
     final response = await _dio.get('/api/motorizacion', queryParameters: {
+      'tipoVehiculo': tipoVehiculo.name,
       'marca': marca,
       'modelo': modelo,
       'anio': anio,
@@ -406,8 +410,17 @@ class ApiClient {
   }
 
   /// Revoca una sesión de compartido activa.
+  /// Es idempotente ante 404: si el servidor ya no tiene la sesión (expiró,
+  /// se revocó antes o el servidor se reinició), la considera ya cerrada.
   Future<void> revocarSesion(String codigo) async {
-    await _dio.delete('/api/sesion/$codigo');
+    try {
+      await _dio.delete('/api/sesion/$codigo');
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 404) {
+        return;
+      }
+      rethrow;
+    }
   }
 
   /// Obtiene las propuestas de mantenimiento pendientes dejadas por el taller en el buzón.

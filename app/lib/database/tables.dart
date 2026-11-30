@@ -7,6 +7,7 @@ import 'package:drift/drift.dart';
 class Vehiculos extends Table {
   TextColumn get id => text()();
   TextColumn get propietarioId => text()();
+  IntColumn get tipoVehiculo => integer().withDefault(const Constant(0))(); // TipoVehiculo.index
   TextColumn get marca => text()();
   TextColumn get modelo => text()();
   IntColumn get anio => integer()();

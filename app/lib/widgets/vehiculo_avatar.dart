@@ -14,7 +14,8 @@ enum TipoSiluetaVehiculo {
   camionPesado('Camión Pesado / Heavy Duty'),
   camionLigero('Camión Ligero / Reparto'),
   mula('Tractomula / Tractocamión'),
-  van('Van / Furgón');
+  van('Van / Furgón'),
+  motocicleta('Motocicleta');
 
   const TipoSiluetaVehiculo(this.etiqueta);
   final String etiqueta;
@@ -29,13 +30,128 @@ String normalizarMarcaSlug(String marca) {
   if (s.contains('alfa')) return 'alfa-romeo';
   if (s.contains('aston')) return 'aston-martin';
   if (s.contains('land rover') || s.contains('land-rover')) return 'land-rover';
+  if (s.contains('bmw motorrad') || s == 'bmw') return 'bmw';
+  if (s == 'harley' || s.contains('harley')) return 'harley-davidson';
+  if (s.contains('royal enfield') || s.contains('royal-enfield')) {
+    return 'royal-enfield';
+  }
+  if (s.contains('moto guzzi') || s.contains('moto-guzzi')) {
+    return 'moto-guzzi';
+  }
+  if (s.contains('mv agusta') || s.contains('mv-agusta')) return 'mv-agusta';
+  if (s.contains('cf moto') || s.contains('cf-moto') || s == 'cfmoto') {
+    return 'cfmoto';
+  }
+  if (s.contains('gas gas') || s.contains('gasgas') || s.contains('gas-gas')) {
+    return 'gas-gas';
+  }
+  if (s.contains('can am') || s.contains('can-am') || s == 'canam') {
+    return 'can-am';
+  }
+  if (s == 'akt' || s.contains('akt motos')) return 'akt';
+  if (s == 'tvs' || s.contains('tvs motor')) return 'tvs';
+  if (s == 'bajaj' || s.contains('bajaj auto')) return 'bajaj';
+  if (s == 'hero' || s.contains('hero moto')) return 'hero';
+  if (s.contains('yamaha')) return 'yamaha';
+  if (s.contains('honda')) return 'honda';
+  if (s.contains('suzuki')) return 'suzuki';
+  if (s.contains('kawasaki')) return 'kawasaki';
   return s
       .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
       .replaceAll(RegExp(r'^-+|-+$'), '');
 }
 
+const Set<String> _marcasMotoEnVehicleLogos = {
+  'aprilia',
+  'benelli',
+  'beta',
+  'bultaco',
+  'can-am',
+  'cfmoto',
+  'derbi',
+  'ducati',
+  'gas-gas',
+  'harley-davidson',
+  'hero',
+  'husqvarna',
+  'indian',
+  'kawasaki',
+  'kymco',
+  'lifan',
+  'moto-guzzi',
+  'mv-agusta',
+  'norton',
+  'piaggio',
+  'royal-enfield',
+  'sherco',
+  'sym',
+  'vespa',
+  'voge',
+  'yamaha',
+};
+
+const Map<String, String> _dominiosLogoMotoAlternativos = {
+  'akt': 'aktmotos.com',
+  'auteco': 'auteco.com.co',
+  'bajaj': 'bajajauto.com',
+  'tvs': 'tvsmotor.com',
+  'zero': 'zeromotorcycles.com',
+};
+
+/// Resuelve en orden de prioridad las URLs candidatas para el logo de [marca].
+///
+/// Las marcas compartidas carro/moto (`honda`, `bmw`, `suzuki`, `ktm`, `triumph`,
+/// `peugeot`) y las marcas de automóviles usan `car-logos-dataset` (thumbnails
+/// optimizados) con fallback a `vehicle-logos-dataset`. Las marcas exclusivas de
+/// motocicleta van directo a `vehicle-logos-dataset` (PNGs verificados) o al
+/// dominio oficial para marcas regionales sin cobertura en datasets públicos.
+List<String> resolverUrlsLogoMarca(
+  String marca, {
+  TipoVehiculo? tipoVehiculo,
+}) {
+  final slug = normalizarMarcaSlug(marca);
+  if (slug.isEmpty) return const [];
+
+  final dominioAlt = _dominiosLogoMotoAlternativos[slug];
+  final urlVehicleLogos =
+      'https://raw.githubusercontent.com/javimogan/vehicle-logos-dataset/main/logos/originals/$slug.png';
+  final urlCarLogos =
+      'https://raw.githubusercontent.com/filippofilip95/car-logos-dataset/master/logos/thumb/$slug.png';
+
+  if (dominioAlt != null) {
+    return [
+      'https://www.google.com/s2/favicons?domain=$dominioAlt&sz=128',
+      urlVehicleLogos,
+    ];
+  }
+
+  if (_marcasMotoEnVehicleLogos.contains(slug)) {
+    return [urlVehicleLogos, urlCarLogos];
+  }
+
+  if (tipoVehiculo == TipoVehiculo.motocicleta) {
+    const compartidasConCarLogos = {
+      'bmw',
+      'honda',
+      'ktm',
+      'peugeot',
+      'suzuki',
+      'triumph',
+    };
+    if (compartidasConCarLogos.contains(slug)) {
+      return [urlCarLogos, urlVehicleLogos];
+    }
+    return [urlVehicleLogos, urlCarLogos];
+  }
+
+  return [urlCarLogos, urlVehicleLogos];
+}
+
 /// Detecta inteligentemente la silueta del vehículo analizando marca, modelo, trim y tren motriz.
 TipoSiluetaVehiculo detectarTipoSilueta(Vehiculo vehiculo) {
+  if (vehiculo.tipoVehiculo == TipoVehiculo.motocicleta) {
+    return TipoSiluetaVehiculo.motocicleta;
+  }
   final marca = vehiculo.marca.toLowerCase().trim();
   final modelo = vehiculo.modelo.toLowerCase().trim();
   final trim = (vehiculo.trim ?? '').toLowerCase().trim();
@@ -383,9 +499,10 @@ class VehiculoAvatar extends StatelessWidget {
     int cacheW,
     int cacheH,
   ) {
-    final slug = normalizarMarcaSlug(marca);
-    final logoUrl =
-        'https://raw.githubusercontent.com/filippofilip95/car-logos-dataset/master/logos/thumb/$slug.png';
+    final urls = resolverUrlsLogoMarca(
+      marca,
+      tipoVehiculo: vehiculo?.tipoVehiculo,
+    );
 
     // Los PNG de marcas (Toyota, KIA, Ford, etc.) traen tintas oscuras
     // pensadas para fondo claro: usar siempre un badge claro suave incluso en
@@ -414,33 +531,71 @@ class VehiculoAvatar extends StatelessWidget {
         borderRadius: BorderRadius.circular(borderRadius - 0.6),
         child: Padding(
           padding: EdgeInsets.all(paddingLogo),
-          child: slug.isEmpty
+          child: urls.isEmpty
               ? _FallbackMarca(
                   marca: marca,
                   color: fgFallback,
                   size: h * 0.42,
                 )
-              : CachedNetworkImage(
-                  imageUrl: logoUrl,
-                  fit: BoxFit.contain,
-                  width: w,
-                  height: h,
-                  memCacheWidth: cacheW,
-                  memCacheHeight: cacheH,
-                  httpHeaders: const {'Accept': 'image/png,image/*'},
-                  fadeInDuration: const Duration(milliseconds: 180),
-                  errorWidget: (_, _, _) => _FallbackMarca(
-                    marca: marca,
-                    color: fgFallback,
-                    size: h * 0.42,
-                  ),
-                  placeholder: (_, _) => _FallbackMarca(
-                    marca: marca,
-                    color: fgFallback.withValues(alpha: 0.45),
-                    size: h * 0.42,
-                  ),
+              : _buildNetworkImageCascade(
+                  urls,
+                  0,
+                  w: w,
+                  h: h,
+                  cacheW: cacheW,
+                  cacheH: cacheH,
+                  fgFallback: fgFallback,
                 ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildNetworkImageCascade(
+    List<String> urls,
+    int index, {
+    required double w,
+    required double h,
+    required int cacheW,
+    required int cacheH,
+    required Color fgFallback,
+  }) {
+    if (index >= urls.length) {
+      return _FallbackMarca(
+        marca: marca,
+        color: fgFallback,
+        size: h * 0.42,
+      );
+    }
+
+    return CachedNetworkImage(
+      imageUrl: urls[index],
+      fit: BoxFit.contain,
+      width: w,
+      height: h,
+      memCacheWidth: cacheW,
+      memCacheHeight: cacheH,
+      httpHeaders: const {'Accept': 'image/png,image/*'},
+      fadeInDuration: const Duration(milliseconds: 180),
+      errorWidget: (_, _, _) => index + 1 < urls.length
+          ? _buildNetworkImageCascade(
+              urls,
+              index + 1,
+              w: w,
+              h: h,
+              cacheW: cacheW,
+              cacheH: cacheH,
+              fgFallback: fgFallback,
+            )
+          : _FallbackMarca(
+              marca: marca,
+              color: fgFallback,
+              size: h * 0.42,
+            ),
+      placeholder: (_, _) => _FallbackMarca(
+        marca: marca,
+        color: fgFallback.withValues(alpha: 0.45),
+        size: h * 0.42,
       ),
     );
   }
@@ -498,6 +653,7 @@ class VehiculoSiluetaFondo extends StatelessWidget {
       TipoSiluetaVehiculo.camionLigero => _PainterCamionLigero(color: color),
       TipoSiluetaVehiculo.mula => _PainterTractomula(color: color),
       TipoSiluetaVehiculo.van => _PainterVan(color: color),
+      TipoSiluetaVehiculo.motocicleta => _PainterMotocicleta(color: color),
     };
   }
 }
@@ -1118,4 +1274,74 @@ class _PainterVan extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _PainterVan old) => old.color != color;
+}
+
+/// 8. Motocicleta (perfil deportivo/naked con horquilla, tanque, asiento y basculante)
+class _PainterMotocicleta extends CustomPainter {
+  const _PainterMotocicleta({required this.color});
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final fillPaint = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill
+      ..isAntiAlias = true;
+
+    final strokePaint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.0
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..isAntiAlias = true;
+
+    final w = size.width;
+    final h = size.height;
+    final rRueda = h * 0.19;
+
+    final centroDelantera = Offset(w * 0.24, h * 0.72);
+    final centroTrasera = Offset(w * 0.78, h * 0.72);
+
+    _dibujarRuedaConDetalle(canvas, centroDelantera, rRueda, color);
+    _dibujarRuedaConDetalle(canvas, centroTrasera, rRueda, color);
+
+    // Horquilla delantera y manillar
+    canvas.drawLine(centroDelantera, Offset(w * 0.36, h * 0.24), strokePaint);
+    canvas.drawLine(Offset(w * 0.34, h * 0.24), Offset(w * 0.42, h * 0.22), strokePaint);
+
+    // Basculante trasero
+    canvas.drawLine(centroTrasera, Offset(w * 0.56, h * 0.62), strokePaint);
+
+    // Tanque + asiento + colín
+    final cuerpo = Path()
+      ..moveTo(w * 0.32, h * 0.34)
+      ..quadraticBezierTo(w * 0.44, h * 0.24, w * 0.56, h * 0.36)
+      ..lineTo(w * 0.74, h * 0.38)
+      ..lineTo(w * 0.88, h * 0.32)
+      ..lineTo(w * 0.82, h * 0.46)
+      ..lineTo(w * 0.60, h * 0.52)
+      ..lineTo(w * 0.44, h * 0.58)
+      ..lineTo(w * 0.34, h * 0.44)
+      ..close();
+    canvas.drawPath(cuerpo, fillPaint);
+
+    // Cúpula / faro frontal
+    final faro = Path()
+      ..moveTo(w * 0.25, h * 0.34)
+      ..lineTo(w * 0.34, h * 0.28)
+      ..lineTo(w * 0.35, h * 0.42)
+      ..close();
+    canvas.drawPath(faro, fillPaint);
+
+    // Escape lateral
+    canvas.drawLine(
+      Offset(w * 0.50, h * 0.62),
+      Offset(w * 0.80, h * 0.58),
+      strokePaint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _PainterMotocicleta old) => old.color != color;
 }

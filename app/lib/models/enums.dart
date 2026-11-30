@@ -1,14 +1,42 @@
 import 'package:json_annotation/json_annotation.dart';
 
-/// Tipo de tracción del vehículo.
-enum Drivetrain {
-  fwd('FWD'),
-  rwd('RWD'),
-  awd('AWD'),
-  fourWd('4WD');
+/// Tipo general de vehículo soportado por la app.
+enum TipoVehiculo {
+  automovil('Carro / Camioneta'),
+  motocicleta('Motocicleta');
 
-  const Drivetrain(this.label);
+  const TipoVehiculo(this.label);
   final String label;
+}
+
+/// Tipo de tracción del vehículo o transmisión secundaria en motos.
+///
+/// IMPORTANTE: el orden de los valores existentes (`0..3`) NO debe alterarse
+/// porque SQLite persiste `Drivetrain.index`. Los modos de moto van al final.
+enum Drivetrain {
+  fwd('FWD', 'FWD'),
+  rwd('RWD', 'RWD'),
+  awd('AWD', 'AWD'),
+  fourWd('4WD', '4WD'),
+  cadena('Cadena', 'CADENA'),
+  correa('Correa', 'CORREA'),
+  cardan('Cardán', 'CARDAN');
+
+  const Drivetrain(this.label, this.apiValue);
+  final String label;
+
+  /// Valor canónico ASCII usado en el contrato HTTP/JSON con el backend Go.
+  final String apiValue;
+
+  static List<Drivetrain> paraTipo(TipoVehiculo tipo) => switch (tipo) {
+        TipoVehiculo.automovil => const [fwd, rwd, awd, fourWd],
+        TipoVehiculo.motocicleta => const [cadena, correa, cardan],
+      };
+
+  static Drivetrain defectoParaTipo(TipoVehiculo tipo) => switch (tipo) {
+        TipoVehiculo.automovil => fwd,
+        TipoVehiculo.motocicleta => cadena,
+      };
 }
 
 /// Tipo de componente principal del vehículo.

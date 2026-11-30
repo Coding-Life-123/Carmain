@@ -62,6 +62,7 @@ class _CrearVehiculoScreenState extends ConsumerState<CrearVehiculoScreen> {
   final _kilometrajeController = TextEditingController();
 
   // ─────────────────────────── Estado de selección ───────────────────────────
+  TipoVehiculo _tipoVehiculo = TipoVehiculo.automovil;
   Drivetrain _drivetrain = Drivetrain.fwd;
   TipoCombustible _tipoCombustible = TipoCombustible.gasolina;
   TipoTransmision _tipoTransmision = TipoTransmision.manual;
@@ -120,6 +121,7 @@ class _CrearVehiculoScreenState extends ConsumerState<CrearVehiculoScreen> {
     // (vaciar lo re-activa, como siempre).
     final v = widget.vehiculoExistente;
     if (v != null) {
+      _tipoVehiculo = v.tipoVehiculo;
       _marcaController.text = v.marca;
       _modeloController.text = v.modelo;
       _anioController.text = v.anio.toString();
@@ -128,7 +130,11 @@ class _CrearVehiculoScreenState extends ConsumerState<CrearVehiculoScreen> {
       _placaController.text = v.placa ?? '';
       _fechaMatricula = v.fechaMatricula;
       _motorCodigoController.text = v.motor.codigo;
-      _cilindradaController.text = v.motor.cilindrada?.toString() ?? '';
+      _cilindradaController.text = v.motor.cilindrada == null
+          ? ''
+          : (_tipoVehiculo == TipoVehiculo.motocicleta
+              ? (v.motor.cilindrada! * 1000).round().toString()
+              : v.motor.cilindrada.toString());
       _cilindrosController.text = v.motor.cilindros?.toString() ?? '';
       _aspiracionController.text = v.motor.aspiracion ?? '';
       _potenciaController.text = v.motor.potenciaHp?.toString() ?? '';
@@ -212,7 +218,7 @@ class _CrearVehiculoScreenState extends ConsumerState<CrearVehiculoScreen> {
         anio != null &&
         anio >= 1900 &&
         anio <= 2100) {
-      clave = '$marca|$modelo|$anio|$trim';
+      clave = '${_tipoVehiculo.name}|$marca|$modelo|$anio|$trim';
     } else {
       clave = null;
     }
@@ -373,7 +379,12 @@ class _CrearVehiculoScreenState extends ConsumerState<CrearVehiculoScreen> {
     if ((forzar || !_combustibleTocado) && op.combustible != null) {
       _tipoCombustible = op.combustible!;
     }
-    _reflejarCampo(_cilindradaController, op.cilindrada?.toString(),
+    final cilindradaTexto = op.cilindrada == null
+        ? null
+        : (_tipoVehiculo == TipoVehiculo.motocicleta
+            ? (op.cilindrada! * 1000).round().toString()
+            : op.cilindrada.toString());
+    _reflejarCampo(_cilindradaController, cilindradaTexto,
         tocado: _cilindradaTocado, forzar: forzar);
     _reflejarCampo(_cilindrosController, op.cilindros?.toString(),
         tocado: _cilindrosTocado, forzar: forzar);
@@ -436,12 +447,21 @@ class _CrearVehiculoScreenState extends ConsumerState<CrearVehiculoScreen> {
     // Motor/caja según el formulario. En edición se conservan los campos
     // que este formulario no edita (descripcion, fabricante, esOriginal,
     // originalCodigo, fuente — los datos de swap que guarda el detalle).
+    double? cilindradaLitros;
+    final cilRaw = _cilindradaController.text.trim().replaceAll(',', '.');
+    if (cilRaw.isNotEmpty) {
+      final val = double.tryParse(cilRaw);
+      if (val != null) {
+        cilindradaLitros = (_tipoVehiculo == TipoVehiculo.motocicleta && val > 20)
+            ? val / 1000.0
+            : val;
+      }
+    }
+
     Motor motor = Motor(
       codigo: _motorCodigoController.text.trim(),
       tipoCombustible: _tipoCombustible,
-      cilindrada: _cilindradaController.text.trim().isEmpty
-          ? null
-          : double.tryParse(_cilindradaController.text.trim()),
+      cilindrada: cilindradaLitros,
       cilindros: _cilindrosController.text.trim().isEmpty
           ? null
           : int.tryParse(_cilindrosController.text.trim()),
@@ -482,6 +502,7 @@ class _CrearVehiculoScreenState extends ConsumerState<CrearVehiculoScreen> {
     final vehiculo = Vehiculo(
       id: existente?.id ?? const Uuid().v4(),
       propietarioId: existente?.propietarioId ?? 'local',
+      tipoVehiculo: _tipoVehiculo,
       marca: _marcaController.text.trim(),
       modelo: _modeloController.text.trim(),
       anio: int.parse(_anioController.text.trim()),
@@ -511,7 +532,8 @@ class _CrearVehiculoScreenState extends ConsumerState<CrearVehiculoScreen> {
     // plan (ver actualizarVehiculoProvider): el kilometraje/uso no deben
     // pisar el progreso marcado en el plan vigente.
     final configCambio = existente != null &&
-        (existente.marca != vehiculo.marca ||
+        (existente.tipoVehiculo != vehiculo.tipoVehiculo ||
+            existente.marca != vehiculo.marca ||
             existente.modelo != vehiculo.modelo ||
             existente.anio != vehiculo.anio ||
             existente.trim != vehiculo.trim ||
@@ -623,73 +645,123 @@ class _CrearVehiculoScreenState extends ConsumerState<CrearVehiculoScreen> {
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
         child: Form(
           key: _formKey,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // ─── 1. Identidad del chasis ───
-              _FormSectionCard(
-                icon: Icons.directions_car_rounded,
-                title: 'Identidad del chasis',
-                subtitle: 'Información básica del fabricante y modelo',
-                children: [
-                  TextFormField(
-                    controller: _marcaController,
-                    decoration: const InputDecoration(
-                      labelText: 'Marca *',
-                      hintText: 'ej. Toyota',
-                    ),
-                    textCapitalization: TextCapitalization.words,
-                    validator: (v) =>
-                        (v == null || v.trim().isEmpty) ? 'Obligatorio' : null,
-                  ),
-                  const SizedBox(height: 16),
-                  TextFormField(
-                    controller: _modeloController,
-                    decoration: const InputDecoration(
-                      labelText: 'Modelo *',
-                      hintText: 'ej. Supra',
-                    ),
-                    textCapitalization: TextCapitalization.words,
-                    validator: (v) =>
-                        (v == null || v.trim().isEmpty) ? 'Obligatorio' : null,
-                  ),
-                  const SizedBox(height: 16),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
-                        flex: 4,
-                        child: TextFormField(
-                          controller: _anioController,
-                          decoration: const InputDecoration(
-                            labelText: 'Año *',
-                            hintText: 'ej. 1995',
-                          ),
-                          keyboardType: TextInputType.number,
-                          validator: (v) {
-                            if (v == null || v.trim().isEmpty) return 'Obligatorio';
-                            final anio = int.tryParse(v.trim());
-                            if (anio == null) return 'Año inválido';
-                            if (anio < 1900 || anio > 2100) {
-                              return 'Año fuera de rango';
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // ─── 0. Tipo de vehículo ───
+                _FormSectionCard(
+                  icon: _tipoVehiculo == TipoVehiculo.motocicleta
+                      ? Icons.two_wheeler_rounded
+                      : Icons.directions_car_rounded,
+                  title: 'Tipo de vehículo',
+                  subtitle: 'Adapta búsqueda, tracción y plan de mantenimiento',
+                  children: [
+                    SizedBox(
+                      width: double.infinity,
+                      child: CarMainSegmentedControl<TipoVehiculo>(
+                        groupValue: _tipoVehiculo,
+                        onValueChanged: (nuevoTipo) {
+                          if (nuevoTipo == _tipoVehiculo) return;
+                          setState(() {
+                            _tipoVehiculo = nuevoTipo;
+                            final validas = Drivetrain.paraTipo(nuevoTipo);
+                            if (!_drivetrainTocado || !validas.contains(_drivetrain)) {
+                              _drivetrain = Drivetrain.defectoParaTipo(nuevoTipo);
+                              _drivetrainTocado = false;
                             }
-                            return null;
-                          },
-                        ),
+                          });
+                          _ejecutarBusqueda();
+                        },
+                        children: {
+                          for (final t in TipoVehiculo.values)
+                            t: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              child: Text(
+                                t.label,
+                                style: const TextStyle(fontSize: 13),
+                              ),
+                            ),
+                        },
                       ),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        flex: 6,
-                        child: TextFormField(
-                          controller: _trimController,
-                          decoration: const InputDecoration(
-                            labelText: 'Trim (opcional)',
-                            hintText: 'ej. GR',
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+
+                // ─── 1. Identidad del chasis ───
+                _FormSectionCard(
+                  icon: _tipoVehiculo == TipoVehiculo.motocicleta
+                      ? Icons.two_wheeler_rounded
+                      : Icons.directions_car_rounded,
+                  title: 'Identidad del chasis',
+                  subtitle: 'Información básica del fabricante y modelo',
+                  children: [
+                    TextFormField(
+                      controller: _marcaController,
+                      decoration: InputDecoration(
+                        labelText: 'Marca *',
+                        hintText: _tipoVehiculo == TipoVehiculo.motocicleta
+                            ? 'ej. Yamaha'
+                            : 'ej. Toyota',
+                      ),
+                      textCapitalization: TextCapitalization.words,
+                      validator: (v) =>
+                          (v == null || v.trim().isEmpty) ? 'Obligatorio' : null,
+                    ),
+                    const SizedBox(height: 16),
+                    TextFormField(
+                      controller: _modeloController,
+                      decoration: InputDecoration(
+                        labelText: 'Modelo *',
+                        hintText: _tipoVehiculo == TipoVehiculo.motocicleta
+                            ? 'ej. MT-07'
+                            : 'ej. Supra',
+                      ),
+                      textCapitalization: TextCapitalization.words,
+                      validator: (v) =>
+                          (v == null || v.trim().isEmpty) ? 'Obligatorio' : null,
+                    ),
+                    const SizedBox(height: 16),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          flex: 4,
+                          child: TextFormField(
+                            controller: _anioController,
+                            decoration: InputDecoration(
+                              labelText: 'Año *',
+                              hintText: _tipoVehiculo == TipoVehiculo.motocicleta
+                                  ? 'ej. 2023'
+                                  : 'ej. 1995',
+                            ),
+                            keyboardType: TextInputType.number,
+                            validator: (v) {
+                              if (v == null || v.trim().isEmpty) return 'Obligatorio';
+                              final anio = int.tryParse(v.trim());
+                              if (anio == null) return 'Año inválido';
+                              if (anio < 1900 || anio > 2100) {
+                                return 'Año fuera de rango';
+                              }
+                              return null;
+                            },
                           ),
                         ),
-                      ),
-                    ],
-                  ),
+                        const SizedBox(width: 16),
+                        Expanded(
+                          flex: 6,
+                          child: TextFormField(
+                            controller: _trimController,
+                            decoration: InputDecoration(
+                              labelText: 'Trim (opcional)',
+                              hintText: _tipoVehiculo == TipoVehiculo.motocicleta
+                                  ? 'ej. ABS'
+                                  : 'ej. GR',
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   const SizedBox(height: 16),
                   TextFormField(
                     controller: _vinController,
@@ -835,15 +907,19 @@ class _CrearVehiculoScreenState extends ConsumerState<CrearVehiculoScreen> {
               ),
               const SizedBox(height: 16),
 
-              // ─── 2. Tracción ───
+              // ─── 2. Tracción / transmisión secundaria ───
               _FormSectionCard(
                 icon: Icons.tune_rounded,
-                title: 'Tracción',
-                subtitle: 'Selecciona la tracción del vehículo',
+                title: _tipoVehiculo == TipoVehiculo.motocicleta
+                    ? 'Transmisión secundaria'
+                    : 'Tracción',
+                subtitle: _tipoVehiculo == TipoVehiculo.motocicleta
+                    ? 'Selecciona cómo transmite la fuerza a la rueda'
+                    : 'Selecciona la tracción del vehículo',
                 children: [
                   Wrap(
                     spacing: 8,
-                    children: Drivetrain.values.map((dt) {
+                    children: Drivetrain.paraTipo(_tipoVehiculo).map((dt) {
                       final selected = dt == _drivetrain;
                       return ChoiceChip(
                         label: Text(dt.label),
@@ -985,9 +1061,13 @@ class _CrearVehiculoScreenState extends ConsumerState<CrearVehiculoScreen> {
                       Expanded(
                         child: TextFormField(
                           controller: _cilindradaController,
-                          decoration: const InputDecoration(
-                            labelText: 'Cilindrada (L, opcional)',
-                            hintText: 'ej. 3.0',
+                          decoration: InputDecoration(
+                            labelText: _tipoVehiculo == TipoVehiculo.motocicleta
+                                ? 'Cilindrada (cc, opcional)'
+                                : 'Cilindrada (L, opcional)',
+                            hintText: _tipoVehiculo == TipoVehiculo.motocicleta
+                                ? 'ej. 689'
+                                : 'ej. 3.0',
                           ),
                           keyboardType:
                               const TextInputType.numberWithOptions(

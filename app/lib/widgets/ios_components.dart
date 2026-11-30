@@ -400,6 +400,7 @@ Future<void> mostrarMenuAccionesAdaptativo({
 
   await showModalBottomSheet<void>(
     context: context,
+    isScrollControlled: true,
     useSafeArea: true,
     showDragHandle: true,
     backgroundColor: cm.card,
@@ -408,62 +409,86 @@ Future<void> mostrarMenuAccionesAdaptativo({
     ),
     builder: (sheetCtx) {
       final theme = Theme.of(sheetCtx);
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 18),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(8, 2, 8, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    titulo,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  if (subtitulo != null && subtitulo.isNotEmpty) ...[
-                    const SizedBox(height: 2),
+      final maxAltura = MediaQuery.sizeOf(sheetCtx).height * 0.85;
+      return ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxAltura),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 2, 8, 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
                     Text(
-                      subtitulo,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: cm.textSecondary,
+                      titulo,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
+                    if (subtitulo != null && subtitulo.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitulo,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: cm.textSecondary,
+                        ),
+                      ),
+                    ],
                   ],
-                ],
-              ),
-            ),
-            const IosHairlineDivider(),
-            const SizedBox(height: 6),
-            for (final a in acciones)
-              ListTile(
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
                 ),
-                leading: a.icono != null
-                    ? Icon(
-                        a.icono,
-                        size: 20,
-                        color: a.esDestructiva ? cm.statusVencido : cm.accent,
-                      )
-                    : null,
-                title: Text(
-                  a.titulo,
-                  style: TextStyle(
-                    fontWeight: FontWeight.w600,
-                    color: a.esDestructiva ? cm.statusVencido : cm.textPrimary,
+              ),
+              const IosHairlineDivider(),
+              const SizedBox(height: 4),
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final a in acciones)
+                        ListTile(
+                          dense: true,
+                          visualDensity: const VisualDensity(vertical: -1),
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 2,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          leading: a.icono != null
+                              ? Icon(
+                                  a.icono,
+                                  size: 20,
+                                  color: a.esDestructiva
+                                      ? cm.statusVencido
+                                      : cm.accent,
+                                )
+                              : null,
+                          title: Text(
+                            a.titulo,
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              color: a.esDestructiva
+                                  ? cm.statusVencido
+                                  : cm.textPrimary,
+                            ),
+                          ),
+                          onTap: () {
+                            Navigator.pop(sheetCtx);
+                            a.onTap();
+                          },
+                        ),
+                    ],
                   ),
                 ),
-                onTap: () {
-                  Navigator.pop(sheetCtx);
-                  a.onTap();
-                },
               ),
-          ],
+            ],
+          ),
         ),
       );
     },

@@ -26,7 +26,7 @@ func TestWebMecanicoHandler(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("se esperaba status 200, se obtuvo %d (Location: %s)", w.Code, w.Header().Get("Location"))
 		}
-		if !strings.Contains(w.Body.String(), "<title>CarMain · Ficha de Taller</title>") {
+		if !strings.Contains(w.Body.String(), "<title>CarMain · Portal de Taller</title>") {
 			t.Errorf("contenido no incluye el título esperado: %s", w.Body.String())
 		}
 		cc := w.Header().Get("Cache-Control")

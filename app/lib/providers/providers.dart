@@ -190,16 +190,32 @@ final conexionServidorProvider =
 /// `retry: null` — Riverpod 3 reintenta por defecto hasta 10 veces con
 /// backoff (~34s); para el autollenado de un formulario preferimos que el
 /// fallo sea visible al instante.
-final motorizacionBusquedaProvider =
-    FutureProvider.autoDispose.family<SugerenciasMotorizacion?, String>(
-        (ref, clave) async {
+final motorizacionBusquedaProvider = FutureProvider.autoDispose
+    .family<SugerenciasMotorizacion?, String>((ref, clave) async {
   final partes = clave.split('|');
-  if (partes.length != 4) return null;
+  late final TipoVehiculo tipoVehiculo;
+  late final String marca;
+  late final String modelo;
+  late final int? anio;
+  late final String trim;
 
-  final marca = partes[0];
-  final modelo = partes[1];
-  final anio = int.tryParse(partes[2]);
-  final trim = partes[3];
+  if (partes.length == 5) {
+    tipoVehiculo = partes[0] == TipoVehiculo.motocicleta.name
+        ? TipoVehiculo.motocicleta
+        : TipoVehiculo.automovil;
+    marca = partes[1];
+    modelo = partes[2];
+    anio = int.tryParse(partes[3]);
+    trim = partes[4];
+  } else if (partes.length == 4) {
+    tipoVehiculo = TipoVehiculo.automovil;
+    marca = partes[0];
+    modelo = partes[1];
+    anio = int.tryParse(partes[2]);
+    trim = partes[3];
+  } else {
+    return null;
+  }
   if (marca.isEmpty || modelo.isEmpty || anio == null) return null;
 
   // En runtime con cuenta requerida en endpoints IA, evita ruido 401 si no hay sesión.
@@ -211,6 +227,7 @@ final motorizacionBusquedaProvider =
   final api = ref.watch(apiClientProvider);
   try {
     return await api.buscarMotorizacion(
+      tipoVehiculo: tipoVehiculo,
       marca: marca,
       modelo: modelo,
       anio: anio,
@@ -789,6 +806,9 @@ final infoCodigoTransmisionProvider =
 }, retry: (_, _) => null);
 
 PlanMantenimiento _generarPlanBaseLocal(Vehiculo vehiculo) {
+  if (vehiculo.tipoVehiculo == TipoVehiculo.motocicleta) {
+    return _generarPlanBaseLocalMoto(vehiculo);
+  }
   final planId = const Uuid().v4();
   final tieneSwap = !vehiculo.motor.esOriginal || !vehiculo.transmision.esOriginal;
   final kmTransmision = tieneSwap ? 25000 : 40000;
@@ -994,6 +1014,173 @@ PlanMantenimiento _generarPlanBaseLocal(Vehiculo vehiculo) {
     items: items,
     alertasIngenieria: alertas,
     // Plan base local = fallback sin investigación IA: intervalos genéricos.
+    requiereReview: true,
+  );
+}
+
+PlanMantenimiento _generarPlanBaseLocalMoto(Vehiculo vehiculo) {
+  final planId = const Uuid().v4();
+  final tieneSwap = !vehiculo.motor.esOriginal || !vehiculo.transmision.esOriginal;
+
+  final items = <ItemMantenimiento>[
+    ItemMantenimiento(
+      id: const Uuid().v4(),
+      categoria: CategoriaMantenimiento.motor,
+      descripcion: 'Cambio de aceite de motor y filtro',
+      componenteAplica: TipoComponente.motor,
+      intervaloKm: 5000,
+      intervaloMeses: 6,
+      intervaloSeveroKm: 3000,
+      fuente: FuentePlan.iaInferida,
+      confianza: NivelConfianza.baja,
+    ),
+    ItemMantenimiento(
+      id: const Uuid().v4(),
+      categoria: CategoriaMantenimiento.motor,
+      descripcion: 'Limpieza o cambio de filtro de aire',
+      componenteAplica: TipoComponente.motor,
+      intervaloKm: 12000,
+      intervaloMeses: 12,
+      intervaloSeveroKm: 6000,
+      fuente: FuentePlan.iaInferida,
+      confianza: NivelConfianza.baja,
+    ),
+    ItemMantenimiento(
+      id: const Uuid().v4(),
+      categoria: CategoriaMantenimiento.motor,
+      descripcion: 'Inspección y ajuste de holgura de válvulas',
+      componenteAplica: TipoComponente.motor,
+      intervaloKm: 24000,
+      intervaloMeses: 24,
+      fuente: FuentePlan.iaInferida,
+      confianza: NivelConfianza.baja,
+    ),
+    ItemMantenimiento(
+      id: const Uuid().v4(),
+      categoria: CategoriaMantenimiento.frenos,
+      descripcion: 'Inspección de pastillas y discos de freno',
+      componenteAplica: TipoComponente.frenos,
+      intervaloKm: 15000,
+      intervaloMeses: 12,
+      intervaloSeveroKm: 10000,
+      fuente: FuentePlan.iaInferida,
+      confianza: NivelConfianza.baja,
+    ),
+    ItemMantenimiento(
+      id: const Uuid().v4(),
+      categoria: CategoriaMantenimiento.frenos,
+      descripcion: 'Cambio de líquido de frenos',
+      componenteAplica: TipoComponente.frenos,
+      intervaloKm: 24000,
+      intervaloMeses: 24,
+      fuente: FuentePlan.iaInferida,
+      confianza: NivelConfianza.baja,
+    ),
+    ItemMantenimiento(
+      id: const Uuid().v4(),
+      categoria: CategoriaMantenimiento.suspension,
+      descripcion: 'Cambio de aceite de horquillas y revisión de retenes',
+      componenteAplica: TipoComponente.suspension,
+      intervaloKm: 20000,
+      intervaloMeses: 24,
+      fuente: FuentePlan.iaInferida,
+      confianza: NivelConfianza.baja,
+    ),
+    ItemMantenimiento(
+      id: const Uuid().v4(),
+      categoria: CategoriaMantenimiento.motor,
+      descripcion: 'Reemplazo de bujías de encendido',
+      componenteAplica: TipoComponente.motor,
+      intervaloKm: 15000,
+      intervaloMeses: 24,
+      fuente: FuentePlan.iaInferida,
+      confianza: NivelConfianza.baja,
+    ),
+  ];
+
+  if (vehiculo.drivetrain == Drivetrain.correa) {
+    items.add(ItemMantenimiento(
+      id: const Uuid().v4(),
+      categoria: CategoriaMantenimiento.transmision,
+      descripcion: 'Inspección de correa de transmisión secundaria',
+      componenteAplica: TipoComponente.transmision,
+      intervaloKm: 10000,
+      intervaloMeses: 12,
+      fuente: FuentePlan.iaInferida,
+      confianza: NivelConfianza.baja,
+    ));
+  } else if (vehiculo.drivetrain == Drivetrain.cardan) {
+    items.add(ItemMantenimiento(
+      id: const Uuid().v4(),
+      categoria: CategoriaMantenimiento.diferencial,
+      descripcion: 'Cambio de aceite de transmisión final (cardán)',
+      componenteAplica: TipoComponente.diferencial,
+      intervaloKm: 20000,
+      intervaloMeses: 24,
+      fuente: FuentePlan.iaInferida,
+      confianza: NivelConfianza.baja,
+    ));
+  } else {
+    items.addAll([
+      ItemMantenimiento(
+        id: const Uuid().v4(),
+        categoria: CategoriaMantenimiento.transmision,
+        descripcion: 'Limpieza, tensión y lubricación de cadena',
+        componenteAplica: TipoComponente.transmision,
+        intervaloKm: 500,
+        intervaloMeses: 1,
+        intervaloSeveroKm: 300,
+        fuente: FuentePlan.iaInferida,
+        confianza: NivelConfianza.baja,
+      ),
+      ItemMantenimiento(
+        id: const Uuid().v4(),
+        categoria: CategoriaMantenimiento.transmision,
+        descripcion: 'Inspección y cambio de kit de arrastre',
+        componenteAplica: TipoComponente.transmision,
+        intervaloKm: 20000,
+        intervaloMeses: 24,
+        intervaloSeveroKm: 15000,
+        fuente: FuentePlan.iaInferida,
+        confianza: NivelConfianza.baja,
+      ),
+    ]);
+  }
+
+  final alertas = <AlertaIngenieria>[];
+  if (tieneSwap) {
+    items.add(ItemMantenimiento(
+      id: const Uuid().v4(),
+      categoria: CategoriaMantenimiento.inspeccion,
+      descripcion:
+          'Re-torqueo de anclajes de motor, basculante y alineación de eje trasero',
+      componenteAplica: TipoComponente.otro,
+      intervaloKm: 5000,
+      intervaloMeses: 6,
+      esVigilanciaSwap: true,
+      fuente: FuentePlan.iaInferida,
+      confianza: NivelConfianza.alta,
+    ));
+    alertas.add(AlertaIngenieria(
+      id: const Uuid().v4(),
+      vector: VectorEstresSwap.torqueDiferencial,
+      severidad: SeveridadIngenieria.alta,
+      componenteAfectado: 'Transmisión secundaria / Arrastre',
+      titulo: 'Sobreesfuerzo sobre kit de arrastre original',
+      diagnostico:
+          'Mayor torque y potencia aumentan la fatiga en cadena/correa y piñón de ataque.',
+      recomendacionUpgrade:
+          'Usar cadena sellada reforzada O-Ring/X-Ring y verificar tensión cada 500 km.',
+    ));
+  }
+
+  return PlanMantenimiento(
+    id: planId,
+    vehiculoId: vehiculo.id,
+    version: 1,
+    fechaGeneracion: DateTime.now(),
+    items: items,
+    alertasIngenieria: alertas,
     requiereReview: true,
   );
 }

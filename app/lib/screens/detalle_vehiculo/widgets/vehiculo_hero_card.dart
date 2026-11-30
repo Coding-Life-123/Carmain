@@ -1,6 +1,7 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
+import '../../../models/enums.dart';
 import '../../../models/vehiculo.dart';
 import '../../../theme/ios_theme.dart';
 import '../../../utils/formato.dart';
@@ -243,12 +244,20 @@ class VehiculoHeroCard extends StatelessWidget {
                   runSpacing: 7,
                   children: [
                     _SpecPill(
-                      icon: CupertinoIcons.car_detailed,
+                      icon: vehiculo.tipoVehiculo == TipoVehiculo.motocicleta
+                          ? Icons.two_wheeler
+                          : CupertinoIcons.car_detailed,
                       label: vehiculo.drivetrain.label,
                     ),
                     _SpecPill(
                       icon: CupertinoIcons.flame,
-                      label: '${motor.codigo} · ${motor.tipoCombustible.label}',
+                      label: [
+                        motor.codigo,
+                        if (vehiculo.tipoVehiculo == TipoVehiculo.motocicleta &&
+                            motor.cilindrada != null)
+                          '${(motor.cilindrada! * 1000).round()} cc',
+                        motor.tipoCombustible.label,
+                      ].join(' · '),
                     ),
                     if (motor.potenciaHp != null || motor.torqueNm != null)
                       _SpecPill(

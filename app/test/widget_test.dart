@@ -8,6 +8,8 @@ import 'package:car_main/providers/providers.dart';
 import 'package:car_main/providers/sesiones_providers.dart';
 import 'package:car_main/screens/detalle_vehiculo/detalle_vehiculo_screen.dart';
 import 'package:car_main/screens/garage/garaje_sidebar.dart';
+import 'package:car_main/theme/ios_theme.dart';
+import 'package:car_main/widgets/ios_components.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -262,5 +264,54 @@ void main() {
 
     expect(find.text('Tapón magnético en caja y diferencial'), findsOneWidget);
     expect(find.text('Swap'), findsWidgets);
+  });
+
+  testWidgets('mostrarMenuAccionesAdaptativo con 7 opciones no recorta la última en Android',
+      (tester) async {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 2.75;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildCarMainTheme(Brightness.dark),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: FilledButton(
+                onPressed: () => mostrarMenuAccionesAdaptativo(
+                  context: context,
+                  titulo: 'Kia Sportage 2002',
+                  acciones: [
+                    AccionMenuAdaptativa(titulo: 'Actualizar kilometraje', onTap: () {}),
+                    AccionMenuAdaptativa(titulo: 'Editar vehículo', onTap: () {}),
+                    AccionMenuAdaptativa(titulo: 'Compartir con taller', onTap: () {}),
+                    AccionMenuAdaptativa(titulo: 'Exportar backup', onTap: () {}),
+                    AccionMenuAdaptativa(titulo: 'Pasaporte Digital (PDF)', onTap: () {}),
+                    AccionMenuAdaptativa(titulo: 'Archivar vehículo (vendido)', onTap: () {}),
+                    AccionMenuAdaptativa(
+                      titulo: 'Eliminar vehículo',
+                      esDestructiva: true,
+                      onTap: () {},
+                    ),
+                  ],
+                ),
+                child: const Text('Abrir menú'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Abrir menú'));
+    await tester.pumpAndSettle();
+
+    final ultimaOpcion = find.text('Eliminar vehículo');
+    expect(ultimaOpcion, findsOneWidget);
+    final rect = tester.getRect(ultimaOpcion);
+    final alturaLogica = 2400 / 2.75;
+    expect(rect.bottom, lessThanOrEqualTo(alturaLogica));
   });
 }

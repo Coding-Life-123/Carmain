@@ -5,11 +5,12 @@ import "time"
 // ConfigVehiculo es la clave de cache para la biblioteca de planes.
 // Identifica una configuración única de vehículo para buscar/generar su plan.
 type ConfigVehiculo struct {
+	TipoVehiculo  string   `json:"tipoVehiculo,omitempty"` // automovil | motocicleta
 	Marca         string   `json:"marca"`
 	Modelo        string   `json:"modelo"`
 	Anio          int      `json:"anio"`
 	Trim          string   `json:"trim,omitempty"`
-	Drivetrain    string   `json:"drivetrain"` // FWD | RWD | AWD | 4WD
+	Drivetrain    string   `json:"drivetrain"` // FWD | RWD | AWD | 4WD | CADENA | CORREA | CARDAN
 	MotorCodigo   string   `json:"motorCodigo"`
 	TransCodigo   string   `json:"transCodigo"`
 	MotorEsSwap   bool     `json:"motorEsSwap,omitempty"`
@@ -137,6 +138,7 @@ type SnapshotV1 struct {
 }
 
 type SnapshotVehiculo struct {
+	TipoVehiculo      string                    `json:"tipoVehiculo,omitempty"` // automovil | motocicleta
 	Marca             string                    `json:"marca"`
 	Modelo            string                    `json:"modelo"`
 	Anio              int                       `json:"anio"`
