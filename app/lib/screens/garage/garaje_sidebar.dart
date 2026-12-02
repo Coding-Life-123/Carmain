@@ -385,7 +385,10 @@ class _GarajeSidebarState extends ConsumerState<GarajeSidebar> {
                                     ),
                                     Text(
                                       cuenta != null
-                                          ? '${cuenta.email} · ${cupo.maximo != null ? '${cupo.usados}/${cupo.maximo}' : '${cupo.usados}/∞'}'
+                                          ? (cuenta.suscripcion?.activa == true &&
+                                                  cuenta.suscripcion!.fechaFin != null
+                                              ? '${cuenta.email} · próximo cobro ${formatearFecha(cuenta.suscripcion!.fechaFin!)}'
+                                              : '${cuenta.email} · ${cupo.maximo != null ? '${cupo.usados}/${cupo.maximo}' : '${cupo.usados}/∞'}')
                                           : 'Sin cuenta · ${cupo.maximo != null ? '${cupo.usados}/${cupo.maximo} vehículo' : '${cupo.usados}'}',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
@@ -725,31 +728,57 @@ class _GarajeVehiculoCard extends StatelessWidget {
                           ).tabular,
                         ),
                         const SizedBox(height: 6),
-                        Row(
+                        Wrap(
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 6,
+                          runSpacing: 4,
                           children: [
-                            Container(
-                              width: 7,
-                              height: 7,
-                              decoration: BoxDecoration(
-                                color: statusColor,
-                                shape: BoxShape.circle,
-                              ),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  width: 7,
+                                  height: 7,
+                                  decoration: BoxDecoration(
+                                    color: statusColor,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Flexible(
+                                  child: Text(
+                                    statusLabel,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: statusColor,
+                                      fontWeight: FontWeight.w600,
+                                      fontSize: 12,
+                                    ).tabular,
+                                  ),
+                                ),
+                              ],
                             ),
-                            const SizedBox(width: 6),
-                            Flexible(
-                              child: Text(
-                                statusLabel,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: statusColor,
-                                  fontWeight: FontWeight.w600,
-                                  fontSize: 12,
-                                ).tabular,
+                            if (item.fechaProximoServicio != null)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: cm.secondarySurface.withValues(alpha: 0.75),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  'próx. servicio ~${formatearDiaMesCorto(item.fechaProximoServicio!)}',
+                                  style: TextStyle(
+                                    color: cm.textSecondary,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w600,
+                                  ).tabular,
+                                ),
                               ),
-                            ),
-                            if (v.tieneSwap) ...[
-                              const SizedBox(width: 8),
+                            if (v.tieneSwap)
                               Container(
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 6,
@@ -768,7 +797,6 @@ class _GarajeVehiculoCard extends StatelessWidget {
                                   ),
                                 ),
                               ),
-                            ],
                           ],
                         ),
                       ],

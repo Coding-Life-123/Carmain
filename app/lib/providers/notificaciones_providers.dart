@@ -95,7 +95,7 @@ final evaluacionNotificacionesProvider =
   for (final entrada in garaje) {
     final vehiculo = entrada.vehiculo;
     final evaluado = ref.watch(planEvaluadoProvider(vehiculo.id)).value;
-    final kmPorDia = ref.watch(kmPorDiaProvider(vehiculo.id)).value;
+    final kmPorDia = ref.watch(ritmoUsoProvider(vehiculo.id)).value?.kmPorDia;
     final ultimaLectura = ref.watch(ultimaLecturaFechaProvider(vehiculo.id));
     final obligaciones = ref.watch(obligacionesProvider(vehiculo.id)).value ??
         const <ObligacionRow>[];

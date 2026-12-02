@@ -3,7 +3,14 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -678,4 +685,285 @@ func TestPlanYMotorizacionMotocicletaEnRouter(t *testing.T) {
 	if wInv.Code != http.StatusBadRequest {
 		t.Errorf("tipoVehiculo inválido esperado 400, got %d", wInv.Code)
 	}
+}
+
+// ─────────────────── Suscripciones Mercado Pago (flujo completo) ───────────────────
+
+// firmaWebhookMP calcula el header x-signature como Mercado Pago.
+func firmaWebhookMP(secreto, dataID, requestID, ts string, body []byte) string {
+	manifesto := "id:" + dataID + ";request-id:" + requestID + ";ts:" + ts + ";" + string(body)
+	mac := hmac.New(sha256.New, []byte(secreto))
+	mac.Write([]byte(manifesto))
+	return "ts=" + ts + ",v1=" + fmt.Sprintf("%x", mac.Sum(nil))
+}
+
+// TestSuscripcionesMercadoPago recorre el flujo completo contra un
+// servidor MP falso: iniciar → webhook de cobro aprobado → activación
+// idempotente → verificación → cancelación.
+func TestSuscripcionesMercadoPago(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "")
+	const secretoWebhook = "secreto_webhook_test"
+	const preapprovalID = "pre-abc-123"
+	const pagoID = "pago-xyz-1"
+
+	// Servidor MP falso: preapproval creado → pending; tras "pagar" el
+	// estado pasa a authorized con próximo cobro. El external_reference
+	// real (el cuentaID) se captura del POST y se devuelve en los GET.
+	estadoPreapproval := "pending"
+	externalRef := ""
+	fechaProximo := time.Now().Add(30 * 24 * time.Hour).UTC().Format(time.RFC3339)
+
+	mpFake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "POST" && r.URL.Path == "/preapproval":
+			var body struct {
+				ExternalReference string `json:"external_reference"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			externalRef = body.ExternalReference
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"id":%q,"init_point":"https://checkout.mercadopago.com/fake","status":"pending","external_reference":%q,"next_payment_date":%q}`,
+				preapprovalID, externalRef, fechaProximo)
+		case r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/preapproval/"):
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"id":%q,"status":%q,"external_reference":%q,"next_payment_date":%q}`,
+				preapprovalID, estadoPreapproval, externalRef, fechaProximo)
+		case r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/authorized_payments/"):
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"id":%q,"preapproval_id":%q,"status":"approved","type":"recurring"}`,
+				pagoID, preapprovalID)
+		case r.Method == "PUT" && strings.HasPrefix(r.URL.Path, "/preapproval/"):
+			estadoPreapproval = "cancelled"
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"id":`+fmt.Sprintf("%q", preapprovalID)+`,"status":"cancelled"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mpFake.Close()
+
+	t.Setenv("MP_BASE_URL", mpFake.URL)
+	t.Setenv("MP_ACCESS_TOKEN", "TEST-token-falso")
+	t.Setenv("MP_WEBHOOK_SECRET", secretoWebhook)
+
+	store, _ := cuentas.NewStore("")
+	r := nuevoRouterConCuentas("secreta", seguridad.NewRateLimiter(1000, time.Minute), store)
+	tok := registrarYToken(t, r, "secreta", "pagador@test.dev")
+
+	// 1. Iniciar suscripción → 201 con init_point del falso MP.
+	wIniciar := pedirConBearer(r, http.MethodPost, "/api/cuenta/suscripcion/iniciar",
+		"secreta", tok, `{"plan":"plus","ciclo":"mensual"}`)
+	if wIniciar.Code != http.StatusCreated {
+		t.Fatalf("iniciar esperado 201, got %d: %s", wIniciar.Code, wIniciar.Body.String())
+	}
+	var resIniciar struct {
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal(wIniciar.Body.Bytes(), &resIniciar); err != nil || resIniciar.URL == "" {
+		t.Fatalf("iniciar debe devolver url: %s", wIniciar.Body.String())
+	}
+
+	// 2. Plan inválido → 400 (el catálogo manda, no el cliente).
+	wMalo := pedirConBearer(r, http.MethodPost, "/api/cuenta/suscripcion/iniciar",
+		"secreta", tok, `{"plan":"gratis","ciclo":"mensual"}`)
+	if wMalo.Code != http.StatusBadRequest {
+		t.Fatalf("plan gratis esperado 400, got %d", wMalo.Code)
+	}
+
+	// 3. Webhook con firma inválida → 401 (público pero firmado).
+	bodyWebhook := []byte(`{"type":"subscription_authorized_payment","action":"updated","data":{"id":"` + pagoID + `"}}`)
+	reqMalo := httptest.NewRequest(http.MethodPost, "/api/webhooks/mercadopago", bytes.NewReader(bodyWebhook))
+	reqMalo.Header.Set("Content-Type", "application/json")
+	reqMalo.Header.Set("x-signature", "ts=1,v1=deadbeef")
+	reqMalo.Header.Set("x-request-id", "req-1")
+	wMalaFirma := httptest.NewRecorder()
+	r.ServeHTTP(wMalaFirma, reqMalo)
+	if wMalaFirma.Code != http.StatusUnauthorized {
+		t.Fatalf("webhook sin firma válida esperado 401, got %d", wMalaFirma.Code)
+	}
+
+	// 4. Webhook válido de cobro aprobado → activa la suscripción.
+	enviarWebhook := func(requestID string) *httptest.ResponseRecorder {
+		firma := firmaWebhookMP(secretoWebhook, pagoID, requestID, "1704908010", bodyWebhook)
+		req := httptest.NewRequest(http.MethodPost, "/api/webhooks/mercadopago", bytes.NewReader(bodyWebhook))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("x-signature", firma)
+		req.Header.Set("x-request-id", requestID)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	wWebhook := enviarWebhook("req-1")
+	if wWebhook.Code != http.StatusOK {
+		t.Fatalf("webhook válido esperado 200, got %d: %s", wWebhook.Code, wWebhook.Body.String())
+	}
+
+	// El plan efectivo ya es plus (GET /api/cuenta).
+	wCuenta := pedirConBearer(r, http.MethodGet, "/api/cuenta", "secreta", tok, "")
+	if !strings.Contains(wCuenta.Body.String(), `"plus"`) {
+		t.Fatalf("tras el webhook la cuenta debe ser plus: %s", wCuenta.Body.String())
+	}
+
+	// 5. Reintento del mismo webhook (MP reintenta cada 15 min) → 200
+	// sin doble activación.
+	wReintento := enviarWebhook("req-2")
+	if wReintento.Code != http.StatusOK {
+		t.Fatalf("reintento de webhook esperado 200, got %d", wReintento.Code)
+	}
+	wCuenta2 := pedirConBearer(r, http.MethodGet, "/api/cuenta", "secreta", tok, "")
+	if !strings.Contains(wCuenta2.Body.String(), `"plus"`) {
+		t.Fatalf("tras el reintento la cuenta sigue siendo plus: %s", wCuenta2.Body.String())
+	}
+
+	// 6. Suscripción activa → iniciar otra → 409.
+	wDuplicada := pedirConBearer(r, http.MethodPost, "/api/cuenta/suscripcion/iniciar",
+		"secreta", tok, `{"plan":"plus","ciclo":"mensual"}`)
+	if wDuplicada.Code != http.StatusConflict {
+		t.Fatalf("iniciar con suscripción activa esperado 409, got %d", wDuplicada.Code)
+	}
+
+	// 7. Verificar ("Ya pagué") consulta MP en vivo y devuelve la cuenta.
+	wVerificar := pedirConBearer(r, http.MethodGet, "/api/cuenta/suscripcion", "secreta", tok, "")
+	if wVerificar.Code != http.StatusOK || !strings.Contains(wVerificar.Body.String(), `"sincronizada":true`) {
+		t.Fatalf("verificar esperado 200 sincronizada, got %d: %s", wVerificar.Code, wVerificar.Body.String())
+	}
+
+	// 8. Cancelar → MP recibe el PUT y la cuenta queda cancelada.
+	wCancelar := pedirConBearer(r, http.MethodDelete, "/api/cuenta/suscripcion", "secreta", tok, "")
+	if wCancelar.Code != http.StatusOK {
+		t.Fatalf("cancelar esperado 200, got %d: %s", wCancelar.Code, wCancelar.Body.String())
+	}
+	if estadoPreapproval != "cancelled" {
+		t.Fatal("cancelar debió propagarse al servidor MP falso")
+	}
+	wCuenta3 := pedirConBearer(r, http.MethodGet, "/api/cuenta", "secreta", tok, "")
+	if strings.Contains(wCuenta3.Body.String(), `"suscripcion":{"estado":"activa"`) {
+		t.Fatalf("tras cancelar la suscripción no debe seguir activa: %s", wCuenta3.Body.String())
+	}
+}
+
+// TestSuscripcionesSinMercadoPagoConfigurado: sin MP_ACCESS_TOKEN los
+// endpoints de suscripción responden 503, no revientan.
+func TestSuscripcionesSinMercadoPagoConfigurado(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv("MP_ACCESS_TOKEN", "")
+	r := nuevoRouter("secreta", seguridad.NewRateLimiter(60, time.Minute))
+	tok := registrarYToken(t, r, "secreta", "sinmp@test.dev")
+
+	w := pedirConBearer(r, http.MethodPost, "/api/cuenta/suscripcion/iniciar",
+		"secreta", tok, `{"plan":"plus","ciclo":"mensual"}`)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("sin MP configurado esperado 503, got %d", w.Code)
+	}
+}
+
+// ─────────────────── Suscripciones de tienda (Google Play / App Store) ───────────────────
+
+// TestSuscripcionGooglePlay recorre el flujo completo contra un servidor
+// falso de la Play Developer API (incluido el intercambio OAuth de la
+// cuenta de servicio): verificar compra → activación → RTDN → past_due.
+func TestSuscripcionGooglePlay(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "")
+
+	// Cuenta de servicio falsa con clave RSA real (el JWT se firma de verdad).
+	claveRSA, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pemClave := string(pem.EncodeToMemory(&pem.Block{
+		Type:  "RSA PRIVATE KEY",
+		Bytes: x509.MarshalPKCS1PrivateKey(claveRSA),
+	}))
+	saJSON, _ := json.Marshal(map[string]string{
+		"client_email": "test@carmain.iam.gserviceaccount.com",
+		"private_key":  pemClave,
+		"token_uri":    "https://oauth2.googleapis.com/token",
+	})
+
+	// Estado configurable que devuelve el falso.
+	estadoGPlay := "SUBSCRIPTION_STATE_ACTIVE"
+	var cuentaIDGPlay string
+	fechaExpira := time.Now().Add(30 * 24 * time.Hour).UTC().Format(time.RFC3339)
+
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/token":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"access_token":"tok-falso","expires_in":3600}`)
+		case r.Method == "GET" && strings.Contains(r.URL.Path, "/purchases/subscriptionsv2/tokens/"):
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"subscriptionState":%q,"obfuscatedExternalAccountId":%q,"lineItems":[{"productId":"carmain.plus.mensual","expiryTime":%q}]}`,
+				estadoGPlay, cuentaIDGPlay, fechaExpira)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer fake.Close()
+
+	t.Setenv("GOOGLEPLAY_SERVICE_ACCOUNT", string(saJSON))
+	t.Setenv("GOOGLEPLAY_PACKAGE_NAME", "com.carmain.app")
+	t.Setenv("GOOGLEPLAY_BASE_URL", fake.URL)
+	t.Setenv("GOOGLEPLAY_TOKEN_URL", fake.URL+"/token")
+	t.Setenv("GOOGLEPLAY_BRIDGE_TOKEN", "secreto-puente")
+
+	store, _ := cuentas.NewStore("")
+	r := nuevoRouterConCuentas("secreta", seguridad.NewRateLimiter(1000, time.Minute), store)
+	tok := registrarYToken(t, r, "secreta", "android@test.dev")
+
+	// El cuentaID real para el obfuscatedExternalAccountId.
+	cuentaIDGPlay = cuentaIDDeToken(t, store, tok)
+
+	// 1. Verificar compra → activa la suscripción (plan plus).
+	wVerificar := pedirConBearer(r, http.MethodPost, "/api/cuenta/suscripcion/google/verificar",
+		"secreta", tok, `{"purchaseToken":"tok-compra-1","productoId":"carmain.plus.mensual"}`)
+	if wVerificar.Code != http.StatusOK {
+		t.Fatalf("verificar google esperado 200, got %d: %s", wVerificar.Code, wVerificar.Body.String())
+	}
+	if !strings.Contains(wVerificar.Body.String(), `"plus"`) {
+		t.Fatalf("tras verificar google la cuenta debe ser plus: %s", wVerificar.Body.String())
+	}
+
+	// 2. Producto desconocido → 400.
+	wProducto := pedirConBearer(r, http.MethodPost, "/api/cuenta/suscripcion/google/verificar",
+		"secreta", tok, `{"purchaseToken":"tok-compra-1","productoId":"carmain.otro"}`)
+	if wProducto.Code != http.StatusBadRequest {
+		t.Fatalf("producto desconocido esperado 400, got %d", wProducto.Code)
+	}
+
+	// 3. RTDN con token del puente inválido → 401.
+	reqMalo := httptest.NewRequest(http.MethodPost, "/api/webhooks/googleplay",
+		bytes.NewReader([]byte(`{"version":"1.0","packageName":"com.carmain.app","subscriptionNotification":{"type":6,"purchaseToken":"tok-compra-1"}}`)))
+	reqMalo.Header.Set("X-Bridge-Token", "incorrecto")
+	wMalo := httptest.NewRecorder()
+	r.ServeHTTP(wMalo, reqMalo)
+	if wMalo.Code != http.StatusUnauthorized {
+		t.Fatalf("RTDN sin token válido esperado 401, got %d", wMalo.Code)
+	}
+
+	// 4. RTDN válido: IN_GRACE_PERIOD (type 6) → past_due.
+	estadoGPlay = "SUBSCRIPTION_STATE_IN_GRACE_PERIOD"
+	reqRTDN := httptest.NewRequest(http.MethodPost, "/api/webhooks/googleplay",
+		bytes.NewReader([]byte(`{"version":"1.0","packageName":"com.carmain.app","subscriptionNotification":{"type":6,"purchaseToken":"tok-compra-1"}}`)))
+	reqRTDN.Header.Set("X-Bridge-Token", "secreto-puente")
+	wRTDN := httptest.NewRecorder()
+	r.ServeHTTP(wRTDN, reqRTDN)
+	if wRTDN.Code != http.StatusOK {
+		t.Fatalf("RTDN válido esperado 200, got %d: %s", wRTDN.Code, wRTDN.Body.String())
+	}
+	wCuenta := pedirConBearer(r, http.MethodGet, "/api/cuenta", "secreta", tok, "")
+	if !strings.Contains(wCuenta.Body.String(), `"past_due"`) {
+		t.Fatalf("tras RTDN de gracia la suscripción debe ser past_due: %s", wCuenta.Body.String())
+	}
+}
+
+// cuentaIDDeToken resuelve el cuentaID de un token Bearer (para configurar
+// los falsos de tienda con el ID real).
+func cuentaIDDeToken(t *testing.T, store *cuentas.Store, token string) string {
+	t.Helper()
+	cuenta, ok := store.CuentaPorToken(token)
+	if !ok {
+		t.Fatal("no se pudo resolver la cuenta del token")
+	}
+	return cuenta.ID
 }

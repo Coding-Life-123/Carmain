@@ -34,6 +34,25 @@ String formatearFecha(DateTime fecha) {
   return '$d/$m/${fecha.year}';
 }
 
+/// Fecha compacta en español: `12 dic`.
+String formatearDiaMesCorto(DateTime fecha) {
+  const meses = [
+    'ene',
+    'feb',
+    'mar',
+    'abr',
+    'may',
+    'jun',
+    'jul',
+    'ago',
+    'sep',
+    'oct',
+    'nov',
+    'dic',
+  ];
+  return '${fecha.day} ${meses[fecha.month - 1]}';
+}
+
 /// Parsea un texto de costo en Pesos Colombianos (COP) respetando la convención
 /// local: el punto '.' es separador de miles y la coma ',' es decimal.
 ///

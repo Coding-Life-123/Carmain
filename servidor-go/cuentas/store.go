@@ -95,15 +95,64 @@ func EntitlementsDePlan(plan string) Entitlements {
 
 // Cuenta representa una cuenta persistida en el servidor (uso interno).
 type Cuenta struct {
-	ID            string    `json:"id"`
-	Email         string    `json:"email"`
-	Nombre        string    `json:"nombre"`
-	PasswordHash  string    `json:"passwordHash"`
-	Plan          string    `json:"plan"`
-	Ciclo         string    `json:"ciclo"`
-	VehiculoIDs   []string  `json:"vehiculoIds"`
-	CreadaEn      time.Time `json:"creadaEn"`
-	ActualizadaEn time.Time `json:"actualizadaEn"`
+	ID            string       `json:"id"`
+	Email         string       `json:"email"`
+	Nombre        string       `json:"nombre"`
+	PasswordHash  string       `json:"passwordHash"`
+	Plan          string       `json:"plan"`
+	Ciclo         string       `json:"ciclo"`
+	VehiculoIDs   []string     `json:"vehiculoIds"`
+	Suscripcion   *Suscripcion `json:"suscripcion,omitempty"`
+	CreadaEn      time.Time    `json:"creadaEn"`
+	ActualizadaEn time.Time    `json:"actualizadaEn"`
+}
+
+// Estados de la suscripción de pago (Mercado Pago).
+const (
+	EstadoSuscripcionActiva    = "activa"
+	EstadoSuscripcionPastDue   = "past_due"
+	EstadoSuscripcionCancelada = "cancelada"
+	EstadoSuscripcionExpirada  = "expirada"
+)
+
+// graciaPastDue es cuánto conserva los entitlements una suscripción tras
+// un cobro rechazado: Mercado Pago reintenta automáticamente, y el usuario
+// tiene esta ventana para actualizar su medio de pago.
+const graciaPastDue = 3 * 24 * time.Hour
+
+// Proveedores de suscripción.
+const (
+	ProveedorMercadoPago = "mercadopago"
+	ProveedorGooglePlay  = "google_play"
+	ProveedorAppStore    = "app_store"
+)
+
+// Suscripcion es el estado de la suscripción de pago de la cuenta.
+// El ciclo de cobro lo maneja el proveedor (cobros automáticos con
+// reintentos); el servidor solo refleja y deriva los entitlements.
+type Suscripcion struct {
+	Estado              string    `json:"estado"`                // activa | past_due | cancelada | expirada
+	Plan                string    `json:"plan"`                  // plus | taller_pro
+	Ciclo               string    `json:"ciclo"`                 // mensual | anual
+	Proveedor           string    `json:"proveedor,omitempty"`   // mercadopago | google_play | app_store
+	PreapprovalID       string    `json:"preapprovalId"`         // id en el proveedor (preapproval MP / purchaseToken Google / originalTransactionId Apple)
+	FechaFin            time.Time `json:"fechaFin"`              // fin del período pagado
+	UltimoPagoID        string    `json:"ultimoPagoId,omitempty"` // último evento de pago visto (idempotencia)
+	UltimaActualizacion time.Time `json:"ultimaActualizacion"`
+}
+
+// planEfectivo deriva el plan vigente: la suscripción de pago manda
+// mientras esté activa o en gracia past_due (la degradación past_due →
+// expirada la hace ExpirarSuscripciones); sin suscripción decide el campo
+// Plan (cuentas seed de desarrollo, que siguen funcionando igual).
+func (c Cuenta) planEfectivo() string {
+	if s := c.Suscripcion; s != nil {
+		switch s.Estado {
+		case EstadoSuscripcionActiva, EstadoSuscripcionPastDue:
+			return s.Plan
+		}
+	}
+	return c.Plan
 }
 
 // CuentaPublica es la vista segura enviada al cliente (sin passwordHash).
@@ -115,6 +164,7 @@ type CuentaPublica struct {
 	Ciclo         string       `json:"ciclo"`
 	VehiculoIDs   []string     `json:"vehiculoIds"`
 	Entitlements  Entitlements `json:"entitlements"`
+	Suscripcion   *Suscripcion `json:"suscripcion,omitempty"`
 	CreadaEn      time.Time    `json:"creadaEn"`
 	ActualizadaEn time.Time    `json:"actualizadaEn"`
 }
@@ -125,11 +175,12 @@ func (c Cuenta) aPublica() CuentaPublica {
 	return CuentaPublica{
 		ID:            c.ID,
 		Email:         c.Email,
-		Nombre:        c.Nombre,
-		Plan:          c.Plan,
+		Nombre:         c.Nombre,
+		Plan:          c.planEfectivo(),
 		Ciclo:         c.Ciclo,
 		VehiculoIDs:   ids,
-		Entitlements:  EntitlementsDePlan(c.Plan),
+		Entitlements:  EntitlementsDePlan(c.planEfectivo()),
+		Suscripcion:   c.Suscripcion,
 		CreadaEn:      c.CreadaEn,
 		ActualizadaEn: c.ActualizadaEn,
 	}
@@ -156,6 +207,9 @@ type archivoEstado struct {
 	Cuentas   map[string]Cuenta      `json:"cuentas"`
 	Sesiones  map[string]SesionToken `json:"sesiones"`
 	Intereses []InteresPlan          `json:"intereses,omitempty"`
+	// PagosProcesados es el guard de idempotencia de webhooks de Mercado
+	// Pago: MP reintenta cada 15 min y la activación debe ocurrir una vez.
+	PagosProcesados map[string]time.Time `json:"pagosProcesados,omitempty"`
 }
 
 type intentoLogin struct {
@@ -171,6 +225,7 @@ type Store struct {
 	porEmail     map[string]string      // email normalizado -> id
 	sesiones     map[string]SesionToken // tokenHash -> SesionToken
 	intereses    []InteresPlan
+	pagosProcesados map[string]time.Time // pagoID -> cuándo (idempotencia webhooks MP)
 	fallosLogin  map[string]*intentoLogin // email normalizado -> estado lockout (RAM)
 }
 
@@ -182,12 +237,13 @@ func hashToken(token string) string {
 // NewStore inicializa el almacén cargando desde rutaArchivo si existe.
 func NewStore(rutaArchivo string) (*Store, error) {
 	s := &Store{
-		rutaArchivo: rutaArchivo,
-		cuentas:     make(map[string]Cuenta),
-		porEmail:    make(map[string]string),
-		sesiones:    make(map[string]SesionToken),
-		intereses:   make([]InteresPlan, 0),
-		fallosLogin: make(map[string]*intentoLogin),
+		rutaArchivo:     rutaArchivo,
+		cuentas:         make(map[string]Cuenta),
+		porEmail:        make(map[string]string),
+		sesiones:        make(map[string]SesionToken),
+		intereses:       make([]InteresPlan, 0),
+		pagosProcesados: make(map[string]time.Time),
+		fallosLogin:     make(map[string]*intentoLogin),
 	}
 	if rutaArchivo == "" {
 		return s, nil
@@ -240,6 +296,10 @@ func NewStore(rutaArchivo string) (*Store, error) {
 		s.sesiones[th] = ses
 	}
 	s.intereses = est.Intereses
+	s.pagosProcesados = est.PagosProcesados
+	if s.pagosProcesados == nil {
+		s.pagosProcesados = make(map[string]time.Time)
+	}
 	if migro {
 		s.mu.Lock()
 		_ = s.guardarLocked()
@@ -287,7 +347,8 @@ func (s *Store) purgarSesionesExpiradasLocked(ahora time.Time) {
 	}
 }
 
-// IniciarLimpiadorPeriodico elimina sesiones vencidas en memoria y disco cada intervalo.
+// IniciarLimpiadorPeriodico elimina sesiones vencidas y pagos procesados
+// antiguos (>90 días) en memoria y disco cada intervalo.
 func (s *Store) IniciarLimpiadorPeriodico(intervalo time.Duration) {
 	ticker := time.NewTicker(intervalo)
 	go func() {
@@ -295,12 +356,25 @@ func (s *Store) IniciarLimpiadorPeriodico(intervalo time.Duration) {
 			s.mu.Lock()
 			antes := len(s.sesiones)
 			s.purgarSesionesExpiradasLocked(time.Now().UTC())
+			s.purgarPagosProcesadosLocked(time.Now().UTC())
 			if len(s.sesiones) != antes {
 				_ = s.guardarLocked()
 			}
 			s.mu.Unlock()
 		}
 	}()
+}
+
+// purgarPagosProcesadosLocked poda el guard de idempotencia de webhooks:
+// un pago de hace más de 90 días no puede volver a notificarse.
+// Llamado con s.mu tomado.
+func (s *Store) purgarPagosProcesadosLocked(ahora time.Time) {
+	const retencion = 90 * 24 * time.Hour
+	for id, cuando := range s.pagosProcesados {
+		if ahora.Sub(cuando) > retencion {
+			delete(s.pagosProcesados, id)
+		}
+	}
 }
 
 // guardarLocked persiste el estado en disco de forma atómica con permisos estrictos 0700/0600.
@@ -321,9 +395,10 @@ func (s *Store) guardarLocked() error {
 	s.purgarSesionesExpiradasLocked(time.Now().UTC())
 
 	est := archivoEstado{
-		Cuentas:   s.cuentas,
-		Sesiones:  s.sesiones,
-		Intereses: s.intereses,
+		Cuentas:         s.cuentas,
+		Sesiones:        s.sesiones,
+		Intereses:       s.intereses,
+		PagosProcesados: s.pagosProcesados,
 	}
 	data, err := json.MarshalIndent(est, "", "  ")
 	if err != nil {
@@ -788,4 +863,254 @@ func (s *Store) RegistrarInteres(cuentaID, email, plan, ciclo string) error {
 		return err
 	}
 	return nil
+}
+
+// ─────────────────── Suscripciones de pago (Mercado Pago) ───────────────────
+
+// SuscripcionActiva indica si la cuenta tiene una suscripción de pago
+// vigente (activa o en gracia past_due).
+func (s *Store) SuscripcionActiva(cuentaID string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	c, ok := s.cuentas[cuentaID]
+	if !ok || c.Suscripcion == nil {
+		return false
+	}
+	return c.Suscripcion.Estado == EstadoSuscripcionActiva ||
+		c.Suscripcion.Estado == EstadoSuscripcionPastDue
+}
+
+// VincularSuscripcion registra la suscripción recién creada en Mercado
+// Pago (aún pending). Reemplaza cualquier suscripción previa terminada.
+func (s *Store) VincularSuscripcion(cuentaID, plan, ciclo, proveedor, preapprovalID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	c, ok := s.cuentas[cuentaID]
+	if !ok {
+		return ErrCuentaNoEncontrada
+	}
+	if c.Suscripcion != nil &&
+		(c.Suscripcion.Estado == EstadoSuscripcionActiva ||
+			c.Suscripcion.Estado == EstadoSuscripcionPastDue) {
+		return errors.New("ya existe una suscripción activa")
+	}
+	c.Suscripcion = &Suscripcion{
+		Estado:              "pending",
+		Plan:                plan,
+		Ciclo:               ciclo,
+		Proveedor:           proveedor,
+		PreapprovalID:       preapprovalID,
+		UltimaActualizacion: time.Now().UTC(),
+	}
+	c.ActualizadaEn = time.Now().UTC()
+	s.cuentas[cuentaID] = c
+	return s.guardarLocked()
+}
+
+// ActivarSuscripcion marca la suscripción activa con la fecha del próximo
+// cobro y registra el pago para idempotencia. Retorna (activada, err).
+func (s *Store) ActivarSuscripcion(cuentaID, pagoID string, fechaFin time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	c, ok := s.cuentas[cuentaID]
+	if !ok || c.Suscripcion == nil {
+		return false, ErrCuentaNoEncontrada
+	}
+	if pagoID != "" && c.Suscripcion.UltimoPagoID == pagoID {
+		// Webhook repetido (MP reintenta cada 15 min): ya procesado.
+		return false, nil
+	}
+	c.Suscripcion.Estado = EstadoSuscripcionActiva
+	c.Suscripcion.FechaFin = fechaFin
+	if pagoID != "" {
+		c.Suscripcion.UltimoPagoID = pagoID
+	}
+	c.Suscripcion.UltimaActualizacion = time.Now().UTC()
+	c.ActualizadaEn = time.Now().UTC()
+	s.cuentas[cuentaID] = c
+	return true, s.guardarLocked()
+}
+
+// MarcarPastDue refleja un cobro recurrente rechazado: la suscripción
+// conserva entitlements durante la gracia (Mercado Pago reintenta solo).
+func (s *Store) MarcarPastDue(cuentaID, pagoID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	c, ok := s.cuentas[cuentaID]
+	if !ok || c.Suscripcion == nil {
+		return ErrCuentaNoEncontrada
+	}
+	c.Suscripcion.Estado = EstadoSuscripcionPastDue
+	if pagoID != "" {
+		c.Suscripcion.UltimoPagoID = pagoID
+	}
+	c.Suscripcion.UltimaActualizacion = time.Now().UTC()
+	c.ActualizadaEn = time.Now().UTC()
+	s.cuentas[cuentaID] = c
+	return s.guardarLocked()
+}
+
+// CancelarSuscripcion marca la suscripción cancelada. Los entitlements
+// corren hasta el período ya pagado (FechaFin) — enfoque honesto: la
+// degradación del plan la hace planEfectivo al pasar la fecha.
+func (s *Store) CancelarSuscripcion(cuentaID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	c, ok := s.cuentas[cuentaID]
+	if !ok || c.Suscripcion == nil {
+		return ErrCuentaNoEncontrada
+	}
+	c.Suscripcion.Estado = EstadoSuscripcionCancelada
+	c.Suscripcion.UltimaActualizacion = time.Now().UTC()
+	c.ActualizadaEn = time.Now().UTC()
+	s.cuentas[cuentaID] = c
+	return s.guardarLocked()
+}
+
+// ExpirarSuscripciones degrada a expirada las suscripciones past_due cuya
+// gracia ya venció. Retorna cuántas degradó. Las suscripciones activas con
+// FechaFin pasada NO se tocan aquí: las reconcilia el ticker diario contra
+// Mercado Pago (red de seguridad si un webhook se perdió).
+func (s *Store) ExpirarSuscripciones(ahora time.Time) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	expiradas := 0
+	for id, c := range s.cuentas {
+		sus := c.Suscripcion
+		if sus == nil || sus.Estado != EstadoSuscripcionPastDue {
+			continue
+		}
+		if ahora.Sub(sus.UltimaActualizacion) > graciaPastDue {
+			sus.Estado = EstadoSuscripcionExpirada
+			sus.UltimaActualizacion = ahora
+			c.ActualizadaEn = ahora
+			s.cuentas[id] = c
+			expiradas++
+		}
+	}
+	if expiradas > 0 {
+		_ = s.guardarLocked()
+	}
+	return expiradas
+}
+
+// BuscarPorPreapproval encuentra la cuenta dueña de una suscripción de
+// Mercado Pago. Escaneo lineal: suficiente a esta escala (miles de cuentas).
+func (s *Store) BuscarPorPreapproval(preapprovalID string) (string, bool) {
+	if preapprovalID == "" {
+		return "", false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for id, c := range s.cuentas {
+		if c.Suscripcion != nil && c.Suscripcion.PreapprovalID == preapprovalID {
+			return id, true
+		}
+	}
+	return "", false
+}
+
+// PagoYaProcesado consulta el guard de idempotencia de webhooks.
+func (s *Store) PagoYaProcesado(pagoID string) bool {
+	if pagoID == "" {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, ok := s.pagosProcesados[pagoID]
+	return ok
+}
+
+// MarcarPagoProcesado registra un pago como procesado (idempotencia).
+func (s *Store) MarcarPagoProcesado(pagoID string, cuando time.Time) {
+	if pagoID == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pagosProcesados[pagoID] = cuando
+	_ = s.guardarLocked()
+}
+
+// SuscripcionesParaReconciliar lista las cuentas con suscripción activa o
+// past_due cuyo período ya venció (FechaFin pasada): el ticker diario las
+// re-consulta en Mercado Pago para sincronizar el estado real.
+func (s *Store) SuscripcionesParaReconciliar(ahora time.Time) []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var pendientes []string
+	for id, c := range s.cuentas {
+		sus := c.Suscripcion
+		if sus == nil {
+			continue
+		}
+		if (sus.Estado == EstadoSuscripcionActiva || sus.Estado == EstadoSuscripcionPastDue) &&
+			ahora.After(sus.FechaFin) {
+			pendientes = append(pendientes, id)
+		}
+	}
+	return pendientes
+}
+
+// PreapprovalDeCuenta retorna el id de suscripción de Mercado Pago de la
+// cuenta (error si no tiene suscripción).
+func (s *Store) PreapprovalDeCuenta(cuentaID string) (string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	c, ok := s.cuentas[cuentaID]
+	if !ok || c.Suscripcion == nil || c.Suscripcion.PreapprovalID == "" {
+		return "", ErrCuentaNoEncontrada
+	}
+	return c.Suscripcion.PreapprovalID, nil
+}
+
+// CuentaPorID retorna la vista pública de una cuenta.
+func (s *Store) CuentaPorID(cuentaID string) (CuentaPublica, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	c, ok := s.cuentas[cuentaID]
+	if !ok {
+		return CuentaPublica{}, ErrCuentaNoEncontrada
+	}
+	return c.aPublica(), nil
+}
+
+// EstablecerEstadoSuscripcion fuerza el estado de la suscripción de una
+// cuenta (webhooks de tienda: EXPIRED/REVOKED → expirada/cancelada).
+func (s *Store) EstablecerEstadoSuscripcion(cuentaID, estado string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.cuentas[cuentaID]
+	if !ok || c.Suscripcion == nil {
+		return ErrCuentaNoEncontrada
+	}
+	c.Suscripcion.Estado = estado
+	c.Suscripcion.UltimaActualizacion = time.Now().UTC()
+	c.ActualizadaEn = time.Now().UTC()
+	s.cuentas[cuentaID] = c
+	return s.guardarLocked()
+}
+
+// CuentaPorToken resuelve la cuenta pública de un token Bearer vigente.
+func (s *Store) CuentaPorToken(token string) (CuentaPublica, bool) {
+	if token == "" {
+		return CuentaPublica{}, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	ses, ok := s.sesiones[hashToken(token)]
+	if !ok || time.Now().UTC().After(ses.ExpiraEn) {
+		return CuentaPublica{}, false
+	}
+	c, ok := s.cuentas[ses.CuentaID]
+	if !ok {
+		return CuentaPublica{}, false
+	}
+	return c.aPublica(), true
 }

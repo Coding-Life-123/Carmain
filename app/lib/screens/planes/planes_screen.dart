@@ -1,11 +1,16 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:in_app_purchase/in_app_purchase.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../models/plan_suscripcion.dart';
 import '../../providers/providers.dart';
 import '../../providers/suscripcion_providers.dart';
+import '../../services/compras_tienda_service.dart';
 import '../../theme/ios_theme.dart';
 import '../../utils/formato.dart';
 import '../../widgets/ios_components.dart';
@@ -150,7 +155,157 @@ class PlanesScreen extends ConsumerStatefulWidget {
 class _PlanesScreenState extends ConsumerState<PlanesScreen> {
   _SegmentoAudiencia _audiencia = _SegmentoAudiencia.duenos;
   CicloFacturacion _ciclo = CicloFacturacion.anual;
-  bool _enviandoInteres = false;
+  bool _procesandoPago = false;
+
+  /// Builds de tienda (Android/iOS): las suscripciones digitales se cobran
+  /// con la pasarela de la tienda (política de Google/Apple) — el flujo
+  /// Mercado Pago queda solo para canales fuera de tienda.
+  static bool get _esBuildDeTienda =>
+      defaultTargetPlatform == TargetPlatform.android ||
+      defaultTargetPlatform == TargetPlatform.iOS;
+
+  ComprasTiendaService? _compras;
+  final Map<String, ProductDetails> _productos = {};
+
+  @override
+  void initState() {
+    super.initState();
+    if (_esBuildDeTienda) {
+      _compras = ComprasTiendaService(onVerificar: _verificarCompraServidor);
+      _compras!.resultados.listen(_onResultadoCompra);
+      _cargarProductos();
+    }
+  }
+
+  @override
+  void dispose() {
+    _compras?.dispose();
+    super.dispose();
+  }
+
+  /// Carga los 4 productos de tienda para mostrar el precio localizado
+  /// (la tienda decide moneda y monto según el país del usuario).
+  Future<void> _cargarProductos() async {
+    final compras = _compras;
+    if (compras == null) return;
+    if (!await compras.disponible()) return;
+    for (final id in [
+      'carmain.plus.mensual',
+      'carmain.plus.anual',
+      'carmain.taller.mensual',
+      'carmain.taller.anual',
+    ]) {
+      final producto = await compras.producto(id);
+      if (producto != null && mounted) {
+        setState(() => _productos[id] = producto);
+      }
+    }
+  }
+
+  /// Verificación de una compra de tienda contra NUESTRO servidor (la
+  /// única fuente de verdad del plan): Google consulta la Play Developer
+  /// API; Apple valida el JWS firmado contra la raíz de Apple.
+  Future<bool> _verificarCompraServidor(PurchaseDetails compra) async {
+    try {
+      final cuentaID = ref.read(cuentaActualProvider)?.id;
+      if (cuentaID == null) return false;
+      final api = ref.read(apiClientProvider);
+
+      CuentaUsuario cuenta;
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        cuenta = await api.verificarSuscripcionGoogle(
+          purchaseToken: compra.verificationData.serverVerificationData,
+          productoId: compra.productID,
+        );
+      } else {
+        cuenta = await api.verificarSuscripcionApple(
+          jws: compra.verificationData.serverVerificationData,
+          productoId: compra.productID,
+        );
+      }
+      await ref.read(cuentaActualProvider.notifier).actualizarLocal(cuenta);
+      return true;
+    } catch (e) {
+      debugPrint('[compras] verificación con servidor falló: $e');
+      return false;
+    }
+  }
+
+  void _onResultadoCompra(ResultadoCompra resultado) {
+    if (!mounted) return;
+    switch (resultado) {
+      case ResultadoCompra.verificada:
+        setState(() => _procesandoPago = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('¡Compra verificada! Plan activado.'),
+            backgroundColor: Color(0xFF10B981),
+          ),
+        );
+      case ResultadoCompra.pendiente:
+        setState(() => _procesandoPago = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+                'Pago en proceso — la tienda te avisará cuando se complete.'),
+          ),
+        );
+      case ResultadoCompra.error:
+        setState(() => _procesandoPago = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('No se pudo completar la compra — intenta de nuevo.'),
+          ),
+        );
+    }
+  }
+
+  /// Compra con la pasarela de la tienda (Android: Google Play Billing,
+  /// iOS: Apple IAP). El cuentaID viaja en la compra para que el servidor
+  /// la vincule; la tienda muestra su propio checkout con el precio
+  /// localizado.
+  Future<void> _suscribirseTienda(TipoPlanSuscripcion plan) async {
+    final compras = _compras;
+    if (compras == null) return;
+
+    var cuenta = ref.read(cuentaActualProvider);
+    if (cuenta == null) {
+      final nueva = await CuentaAuthSheet.mostrar(context, modoRegistro: true);
+      if (nueva == null || !mounted) return;
+      cuenta = nueva;
+    }
+
+    final productoId = _productoIdDe(plan, _ciclo);
+    final producto = _productos[productoId] ?? await compras.producto(productoId);
+    if (producto == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('El producto no está disponible en tu tienda.'),
+        ),
+      );
+      return;
+    }
+
+    setState(() => _procesandoPago = true);
+    final ok = await compras.comprar(producto, cuenta!.id);
+    if (!ok && mounted) {
+      setState(() => _procesandoPago = false);
+    }
+    // El resto del flujo llega por el stream (verificada/pendiente/error).
+  }
+
+  /// ID de producto de tienda para un plan+ciclo (idéntico en Play y ASC).
+  String _productoIdDe(TipoPlanSuscripcion plan, CicloFacturacion ciclo) {
+    final sufijo = plan == TipoPlanSuscripcion.plus ? 'plus' : 'taller';
+    return 'carmain.$sufijo.'
+        '${ciclo == CicloFacturacion.anual ? 'anual' : 'mensual'}';
+  }
+
+  /// Punto de entrada del botón: tienda en builds de tienda, MP en el resto.
+  Future<void> _activarPlan(TipoPlanSuscripcion plan) {
+    if (_esBuildDeTienda) return _suscribirseTienda(plan);
+    return _suscribirse(plan);
+  }
 
   Future<void> _abrirAuth({bool registro = false}) async {
     final cuenta =
@@ -164,74 +319,196 @@ class _PlanesScreenState extends ConsumerState<PlanesScreen> {
     }
   }
 
-  Future<void> _solicitarAcceso(TipoPlanSuscripcion plan) async {
-    final cuenta = ref.read(cuentaActualProvider);
-    final cm = context.cmColors;
-
-    String? email = cuenta?.email;
-    if (email == null) {
-      email = await _pedirCorreoInteres(context, cm);
-      if (email == null || email.trim().isEmpty) return;
+  /// Suscripción con Mercado Pago: el servidor crea el preapproval y
+  /// devuelve el init_point del checkout hospedado — el pago (y la
+  /// vinculación de la tarjeta para los cobros automáticos) ocurre en el
+  /// navegador, nunca dentro de la app.
+  Future<void> _suscribirse(TipoPlanSuscripcion plan) async {
+    // Requiere cuenta: sin ella, primero crear/iniciar sesión.
+    var cuenta = ref.read(cuentaActualProvider);
+    if (cuenta == null) {
+      final nueva = await CuentaAuthSheet.mostrar(context, modoRegistro: true);
+      if (nueva == null || !mounted) return;
+      cuenta = nueva;
     }
 
-    setState(() => _enviandoInteres = true);
+    setState(() => _procesandoPago = true);
     try {
-      await ref.read(apiClientProvider).registrarInteresPlan(
+      final url = await ref.read(apiClientProvider).iniciarSuscripcion(
             plan: plan,
             ciclo: _ciclo,
-            email: email,
           );
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            '¡Listo! Registramos tu interés en ${plan.label} (${_ciclo.label}).',
-          ),
-        ),
+
+      final abrio = await launchUrl(
+        Uri.parse(url),
+        mode: LaunchMode.externalApplication,
       );
-    } catch (_) {
+      if (!mounted) return;
+      if (!abrio) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('No pudimos abrir el navegador. Intenta de nuevo.'),
+          ),
+        );
+        return;
+      }
+
+      // Al volver de pagar: invitar a verificar el estado.
+      _mostrarDialogoYaPague(plan);
+    } on DioException catch (e) {
+      if (!mounted) return;
+      final status = e.response?.statusCode;
+      String msg;
+      if (status == 409) {
+        msg = 'Ya tienes una suscripción activa.';
+      } else if (status == 503) {
+        msg = 'Los pagos en línea no están configurados en este servidor.';
+      } else if (status == 401) {
+        msg = 'Tu sesión expiró — inicia sesión de nuevo.';
+      } else {
+        msg = 'No se pudo iniciar el pago: ${e.message ?? e}';
+      }
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Solicitud guardada para ${plan.label}. El cobro en línea se habilitará pronto.',
-          ),
-        ),
+        SnackBar(content: Text('No se pudo iniciar el pago: $e')),
       );
     } finally {
-      if (mounted) setState(() => _enviandoInteres = false);
+      if (mounted) setState(() => _procesandoPago = false);
     }
   }
 
-  Future<String?> _pedirCorreoInteres(
-      BuildContext context, CarMainColors cm) async {
-    final ctrl = TextEditingController();
-    final res = await showDialog<String>(
+  /// Diálogo post-checkout: el usuario vuelve del navegador y confirma.
+  void _mostrarDialogoYaPague(TipoPlanSuscripcion plan) {
+    showCupertinoDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Acceso anticipado'),
-        content: TextField(
-          controller: ctrl,
-          keyboardType: TextInputType.emailAddress,
-          decoration: const InputDecoration(
-            labelText: 'Tu correo electrónico',
-            hintText: 'usuario@ejemplo.com',
-          ),
+      builder: (dialogContext) => CupertinoAlertDialog(
+        title: Text('¿Ya completaste el pago?'),
+        content: Text(
+          'Cuando termines el pago en Mercado Pago, vuelve aquí y verifica '
+          'para activar tu plan ${plan.label} al instante.',
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancelar'),
+          CupertinoDialogAction(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Aún no'),
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-            child: const Text('Notificarme'),
+          CupertinoDialogAction(
+            isDefaultAction: true,
+            onPressed: () {
+              Navigator.pop(dialogContext);
+              _verificarPago();
+            },
+            child: const Text('Ya pagué'),
           ),
         ],
       ),
     );
-    ctrl.dispose();
-    return res;
+  }
+
+  /// "Ya pagué": el servidor consulta Mercado Pago en vivo y sincroniza.
+  Future<void> _verificarPago() async {
+    setState(() => _procesandoPago = true);
+    try {
+      final res = await ref.read(apiClientProvider).verificarSuscripcion();
+      await ref.read(cuentaActualProvider.notifier).actualizarLocal(res.cuenta);
+      if (!mounted) return;
+
+      final sus = res.cuenta.suscripcion;
+      if (sus?.activa == true) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              '¡Suscripción activa! Plan ${res.cuenta.plan.label} desbloqueado.',
+            ),
+            backgroundColor: const Color(0xFF10B981),
+          ),
+        );
+      } else if (sus?.estado == 'pending') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+                'Tu pago aún está en proceso — verifica en unos segundos.'),
+          ),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+                'Estado de suscripción: ${sus?.estado ?? 'sin suscripción'}'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('No se pudo verificar: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _procesandoPago = false);
+    }
+  }
+
+  /// Cancela la suscripción (entitlements hasta el fin del período pagado).
+  /// Las suscripciones de TIENDA no se pueden cancelar programáticamente:
+  /// se gestionan en los ajustes de la tienda (el webhook de cancelación
+  /// hace el resto). Las de Mercado Pago se cancelan contra el servidor.
+  Future<void> _cancelarSuscripcion() async {
+    final sus = ref.read(cuentaActualProvider)?.suscripcion;
+    final esTienda =
+        sus?.proveedor == 'google_play' || sus?.proveedor == 'app_store';
+
+    if (esTienda) {
+      final confirmo = await mostrarConfirmacionAdaptativa(
+        context: context,
+        titulo: 'Cancelar suscripción',
+        mensaje:
+            'Las suscripciones de ${sus!.proveedor == 'google_play' ? 'Google Play' : 'App Store'} '
+            'se gestionan desde tu cuenta de la tienda. Te llevamos a los '
+            'ajustes de suscripciones — tu plan sigue activo hasta el fin '
+            'del período ya pagado.',
+        textoConfirmar: 'Abrir ajustes',
+      );
+      if (!confirmo || !mounted) return;
+      final url = sus.proveedor == 'google_play'
+          ? 'https://play.google.com/store/account/subscriptions'
+          : 'itms-apps://apps.apple.com/account/subscriptions';
+      await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+      return;
+    }
+
+    final confirmo = await mostrarConfirmacionAdaptativa(
+      context: context,
+      titulo: 'Cancelar suscripción',
+      mensaje:
+          'Se cancelará el cobro automático en Mercado Pago. Tu plan sigue '
+          'activo hasta el final del período ya pagado. ¿Continuar?',
+      textoConfirmar: 'Cancelar suscripción',
+      esDestructivo: true,
+    );
+    if (!confirmo || !mounted) return;
+
+    setState(() => _procesandoPago = true);
+    try {
+      await ref.read(apiClientProvider).cancelarSuscripcion();
+      await ref.read(cuentaActualProvider.notifier).refrescar();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+              'Suscripción cancelada. Tu plan sigue activo hasta el fin del período pagado.'),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('No se pudo cancelar: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _procesandoPago = false);
+    }
   }
 
   @override
@@ -428,6 +705,18 @@ class _PlanesScreenState extends ConsumerState<PlanesScreen> {
 
           const SizedBox(height: 20),
 
+          // ── Estado de la suscripción de pago (Mercado Pago) ──
+          if (cuenta?.suscripcion != null) ...[
+            const IosSectionHeader(title: 'Tu suscripción'),
+            _TarjetaSuscripcion(
+              suscripcion: cuenta!.suscripcion!,
+              procesando: _procesandoPago,
+              onVerificar: _verificarPago,
+              onCancelar: _cancelarSuscripcion,
+            ),
+            const SizedBox(height: 20),
+          ],
+
           // ── Selector Dueños / Talleres ──
           CarMainSegmentedControl<_SegmentoAudiencia>(
             groupValue: _audiencia,
@@ -497,11 +786,13 @@ class _PlanesScreenState extends ConsumerState<PlanesScreen> {
               ],
               textoBoton: cupo.plan == TipoPlanSuscripcion.plus
                   ? 'Ya tienes CarMain Plus'
-                  : 'Activar / Solicitar CarMain Plus',
-              cargando: _enviandoInteres,
+                  : _esBuildDeTienda
+                      ? 'Suscribirme'
+                      : 'Suscribirme con Mercado Pago',
+              cargando: _procesandoPago,
               onPressed: cupo.plan == TipoPlanSuscripcion.plus
                   ? null
-                  : () => _solicitarAcceso(TipoPlanSuscripcion.plus),
+                  : () => _activarPlan(TipoPlanSuscripcion.plus),
             ),
             const SizedBox(height: 14),
             IosGroupedCard(
@@ -569,11 +860,13 @@ class _PlanesScreenState extends ConsumerState<PlanesScreen> {
               ],
               textoBoton: cupo.plan == TipoPlanSuscripcion.tallerPro
                   ? 'Plan Taller Pro activo'
-                  : 'Solicitar acceso Taller Pro',
-              cargando: _enviandoInteres,
+                  : _esBuildDeTienda
+                      ? 'Suscribirme'
+                      : 'Suscribirme con Mercado Pago',
+              cargando: _procesandoPago,
               onPressed: cupo.plan == TipoPlanSuscripcion.tallerPro
                   ? null
-                  : () => _solicitarAcceso(TipoPlanSuscripcion.tallerPro),
+                  : () => _activarPlan(TipoPlanSuscripcion.tallerPro),
             ),
           ],
 
@@ -766,6 +1059,138 @@ class _BeneficioRow extends StatelessWidget {
                     fontSize: 13.5,
                   ),
             ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Tarjeta de estado de la suscripción de Mercado Pago: estado vigente,
+/// próximo cobro, banner de cobro rechazado (past_due) y acciones.
+class _TarjetaSuscripcion extends StatelessWidget {
+  const _TarjetaSuscripcion({
+    required this.suscripcion,
+    required this.procesando,
+    required this.onVerificar,
+    required this.onCancelar,
+  });
+
+  final SuscripcionUsuario suscripcion;
+  final bool procesando;
+  final VoidCallback onVerificar;
+  final VoidCallback onCancelar;
+
+  @override
+  Widget build(BuildContext context) {
+    final cm = context.cmColors;
+    final theme = Theme.of(context);
+
+    final pastDue = suscripcion.estado == 'past_due';
+    final activa = suscripcion.estado == 'activa';
+    final color = pastDue
+        ? cm.statusVencido
+        : activa
+            ? cm.statusOk
+            : cm.textTertiary;
+
+    final etiquetaEstado = switch (suscripcion.estado) {
+      'activa' => 'Activa',
+      'past_due' => 'Cobro rechazado — en gracia',
+      'pending' => 'Pago pendiente',
+      'cancelada' => 'Cancelada',
+      'expirada' => 'Expirada',
+      _ => suscripcion.estado,
+    };
+
+    return IosGroupedCard(
+      padding: const EdgeInsets.all(16),
+      borderColor: pastDue ? cm.statusVencido.withValues(alpha: 0.4) : null,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                activa
+                    ? CupertinoIcons.checkmark_shield_fill
+                    : pastDue
+                        ? CupertinoIcons.exclamationmark_triangle_fill
+                        : CupertinoIcons.clock_fill,
+                color: color,
+                size: 20,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  etiquetaEstado,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: color,
+                  ),
+                ),
+              ),
+              Text(
+                suscripcion.ciclo == 'anual' ? 'Anual' : 'Mensual',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: cm.textSecondary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+          if (suscripcion.fechaFin != null && activa) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Próximo cobro automático: ${formatearFecha(suscripcion.fechaFin!)}',
+              style: theme.textTheme.bodySmall?.copyWith(color: cm.textSecondary),
+            ),
+          ],
+          if (pastDue) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Tu último cobro fue rechazado. Mercado Pago reintentará '
+              'automáticamente — actualiza tu medio de pago en la app de '
+              'Mercado Pago si es necesario. Tu plan sigue activo durante '
+              'la gracia.',
+              style: theme.textTheme.bodySmall?.copyWith(color: color),
+            ),
+          ],
+          if (suscripcion.estado == 'pending') ...[
+            const SizedBox(height: 8),
+            Text(
+              'Iniciaste una suscripción pero el pago aún no se ha '
+              'completado. Ábrela desde tu navegador y vuelve aquí.',
+              style: theme.textTheme.bodySmall?.copyWith(color: cm.textSecondary),
+            ),
+          ],
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: procesando ? null : onVerificar,
+                  icon: procesando
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CupertinoActivityIndicator(),
+                        )
+                      : const Icon(CupertinoIcons.arrow_clockwise, size: 15),
+                  label: const Text('Ya pagué · Verificar'),
+                ),
+              ),
+              if (activa || pastDue) ...[
+                const SizedBox(width: 10),
+                TextButton(
+                  onPressed: procesando ? null : onCancelar,
+                  child: Text(
+                    'Cancelar',
+                    style: TextStyle(color: cm.statusVencido),
+                  ),
+                ),
+              ],
+            ],
           ),
         ],
       ),

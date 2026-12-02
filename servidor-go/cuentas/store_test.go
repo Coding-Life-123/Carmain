@@ -3,6 +3,7 @@ package cuentas
 import (
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestRegistroLoginYCupoGratisVsPlus(t *testing.T) {
@@ -75,5 +76,169 @@ func TestRegistroLoginYCupoGratisVsPlus(t *testing.T) {
 		if _, err := s2.RegistrarVehiculo(cPlusLogin.ID, id); err != nil {
 			t.Fatalf("Plus falló registrando %s: %v", id, err)
 		}
+	}
+}
+
+// ─────────────────── Suscripciones de pago (Mercado Pago) ───────────────────
+
+func nuevaCuentaSuscripcion(t *testing.T, s *Store) CuentaPublica {
+	t.Helper()
+	cuenta, _, err := s.Registrar("suscriptor@test.dev", "clave123", "Suscriptor")
+	if err != nil {
+		t.Fatalf("Registrar error: %v", err)
+	}
+	return cuenta
+}
+
+func TestPlanEfectivoSuscripcion(t *testing.T) {
+	s, err := NewStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cuenta := nuevaCuentaSuscripcion(t, s)
+
+	// Sin suscripción: el campo Plan manda (cuentas seed de desarrollo).
+	pub, _ := s.CuentaPorID(cuenta.ID)
+	if pub.Plan != PlanGratis {
+		t.Fatalf("sin suscripción esperado gratis, got %s", pub.Plan)
+	}
+
+	// Suscripción activa: el plan pagado manda sobre el campo Plan.
+	if err := s.VincularSuscripcion(cuenta.ID, PlanPlus, CicloMensual, ProveedorMercadoPago, "pre-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ActivarSuscripcion(cuenta.ID, "pago-1", time.Now().Add(30*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	pub, _ = s.CuentaPorID(cuenta.ID)
+	if pub.Plan != PlanPlus || pub.Entitlements.MaxVehiculos != 0 {
+		t.Fatalf("suscripción activa esperaba plus ilimitado, got %s %+v", pub.Plan, pub.Entitlements)
+	}
+	if pub.Suscripcion == nil || pub.Suscripcion.Estado != EstadoSuscripcionActiva {
+		t.Fatalf("suscripción pública esperaba activa, got %+v", pub.Suscripcion)
+	}
+
+	// Past_due: gracia — conserva entitlements.
+	if err := s.MarcarPastDue(cuenta.ID, "pago-2"); err != nil {
+		t.Fatal(err)
+	}
+	pub, _ = s.CuentaPorID(cuenta.ID)
+	if pub.Plan != PlanPlus {
+		t.Fatalf("past_due en gracia esperaba plus, got %s", pub.Plan)
+	}
+
+	// Cancelada: el plan pagado deja de regir de inmediato (el período
+	// pagado corre hasta FechaFin, pero el estado es cancelada).
+	if err := s.CancelarSuscripcion(cuenta.ID); err != nil {
+		t.Fatal(err)
+	}
+	pub, _ = s.CuentaPorID(cuenta.ID)
+	if pub.Plan != PlanGratis {
+		t.Fatalf("cancelada esperaba gratis, got %s", pub.Plan)
+	}
+}
+
+func TestActivarSuscripcionIdempotente(t *testing.T) {
+	s, err := NewStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cuenta := nuevaCuentaSuscripcion(t, s)
+	_ = s.VincularSuscripcion(cuenta.ID, PlanPlus, CicloAnual, ProveedorMercadoPago, "pre-1")
+
+	fecha := time.Now().Add(365 * 24 * time.Hour)
+	activada, err := s.ActivarSuscripcion(cuenta.ID, "pago-1", fecha)
+	if err != nil || !activada {
+		t.Fatalf("primera activación esperaba (true, nil), got (%v, %v)", activada, err)
+	}
+	// Webhook repetido (MP reintenta cada 15 min): sin doble activación.
+	activada, err = s.ActivarSuscripcion(cuenta.ID, "pago-1", fecha)
+	if err != nil || activada {
+		t.Fatalf("reintento esperaba (false, nil), got (%v, %v)", activada, err)
+	}
+}
+
+func TestExpirarSuscripciones(t *testing.T) {
+	s, err := NewStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cuenta := nuevaCuentaSuscripcion(t, s)
+	_ = s.VincularSuscripcion(cuenta.ID, PlanPlus, CicloMensual, ProveedorMercadoPago, "pre-1")
+	if err := s.MarcarPastDue(cuenta.ID, "pago-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	ahora := time.Now().UTC()
+
+	// Recién en past_due: la gracia lo conserva.
+	if n := s.ExpirarSuscripciones(ahora); n != 0 {
+		t.Fatalf("past_due reciente no debe expirar, got %d", n)
+	}
+
+	// Con la gracia vencida (UltimaActualizacion hace 4 días): expira.
+	s.mu.Lock()
+	c := s.cuentas[cuenta.ID]
+	c.Suscripcion.UltimaActualizacion = ahora.Add(-4 * 24 * time.Hour)
+	s.cuentas[cuenta.ID] = c
+	s.mu.Unlock()
+
+	if n := s.ExpirarSuscripciones(ahora); n != 1 {
+		t.Fatalf("esperaba 1 expirada tras la gracia, got %d", n)
+	}
+	pub, _ := s.CuentaPorID(cuenta.ID)
+	if pub.Plan != PlanGratis {
+		t.Fatalf("expirada esperaba gratis, got %s", pub.Plan)
+	}
+}
+
+func TestCatalogoPlanes(t *testing.T) {
+	// El cliente jamás envía montos: el catálogo es la única fuente.
+	casos := []struct {
+		plan, ciclo string
+		monto       float64
+		frequency   int
+	}{
+		{PlanPlus, CicloMensual, 14900, 1},
+		{PlanPlus, CicloAnual, 119000, 12},
+		{PlanTallerPro, CicloMensual, 59900, 1},
+		{PlanTallerPro, CicloAnual, 549000, 12},
+	}
+	for _, caso := range casos {
+		oferta, ok := CatalogoPlanes(caso.plan, caso.ciclo)
+		if !ok || oferta.Monto != caso.monto || oferta.Frequency != caso.frequency {
+			t.Fatalf("catálogo %s/%s esperaba (%v,%v), got (%+v,%v)",
+				caso.plan, caso.ciclo, caso.monto, caso.frequency, oferta, ok)
+		}
+	}
+	if _, ok := CatalogoPlanes("gratis", CicloMensual); ok {
+		t.Fatal("el plan gratis no debe ser cobrable")
+	}
+	if _, ok := CatalogoPlanes(PlanPlus, "semanal"); ok {
+		t.Fatal("ciclo inválido no debe existir en el catálogo")
+	}
+}
+
+func TestBuscarPorPreapprovalYPagosProcesados(t *testing.T) {
+	s, err := NewStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cuenta := nuevaCuentaSuscripcion(t, s)
+	_ = s.VincularSuscripcion(cuenta.ID, PlanPlus, CicloMensual, ProveedorMercadoPago, "pre-abc")
+
+	if id, ok := s.BuscarPorPreapproval("pre-abc"); !ok || id != cuenta.ID {
+		t.Fatalf("BuscarPorPreapproval esperaba %s, got (%s,%v)", cuenta.ID, id, ok)
+	}
+	if _, ok := s.BuscarPorPreapproval("pre-inexistente"); ok {
+		t.Fatal("preapproval inexistente no debe encontrar cuenta")
+	}
+
+	if s.PagoYaProcesado("pago-x") {
+		t.Fatal("pago nunca visto no debe estar procesado")
+	}
+	s.MarcarPagoProcesado("pago-x", time.Now().UTC())
+	if !s.PagoYaProcesado("pago-x") {
+		t.Fatal("pago marcado debe estar procesado")
 	}
 }

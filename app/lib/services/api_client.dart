@@ -409,6 +409,85 @@ class ApiClient {
     await _dio.delete('/api/cuenta/backup');
   }
 
+  // ─────────────── Suscripciones de pago (Mercado Pago) ───────────────
+
+  /// Inicia la suscripción de un plan: el servidor crea el preapproval en
+  /// Mercado Pago y responde con la URL del checkout hospedado (init_point)
+  /// donde el usuario paga y vincula su tarjeta. El monto lo resuelve el
+  /// catálogo server-side — el cliente jamás envía precios.
+  Future<String> iniciarSuscripcion({
+    required TipoPlanSuscripcion plan,
+    required CicloFacturacion ciclo,
+  }) async {
+    final response = await _dio.post(
+      '/api/cuenta/suscripcion/iniciar',
+      data: {
+        'plan': plan.apiValue,
+        'ciclo': ciclo.apiValue,
+      },
+    );
+    return response.data['url'] as String;
+  }
+
+  /// "Ya pagué": el servidor consulta Mercado Pago en vivo, sincroniza el
+  /// estado de la suscripción y devuelve la cuenta actualizada.
+  Future<({CuentaUsuario cuenta, bool sincronizada})> verificarSuscripcion() async {
+    final response = await _dio.get('/api/cuenta/suscripcion');
+    final data = Map<String, dynamic>.from(response.data as Map);
+    final cuenta =
+        CuentaUsuario.fromJson(Map<String, dynamic>.from(data['cuenta'] as Map));
+    return (
+      cuenta: cuenta,
+      sincronizada: data['sincronizada'] == true,
+    );
+  }
+
+  /// Cancela la suscripción en Mercado Pago y en la cuenta. Los
+  /// entitlements corren hasta el fin del período ya pagado.
+  Future<void> cancelarSuscripcion() async {
+    await _dio.delete('/api/cuenta/suscripcion');
+  }
+
+  // ─────────────── Suscripciones de tienda (Google Play / App Store) ───────────────
+
+  /// Verifica una compra de Google Play Billing: el servidor consulta la
+  /// Play Developer API con el purchaseToken (nunca confía en el cliente)
+  /// y activa la suscripción de la cuenta.
+  Future<CuentaUsuario> verificarSuscripcionGoogle({
+    required String purchaseToken,
+    required String productoId,
+  }) async {
+    final response = await _dio.post(
+      '/api/cuenta/suscripcion/google/verificar',
+      data: {
+        'purchaseToken': purchaseToken,
+        'productoId': productoId,
+      },
+    );
+    final data = Map<String, dynamic>.from(response.data as Map);
+    return CuentaUsuario.fromJson(
+        Map<String, dynamic>.from(data['cuenta'] as Map));
+  }
+
+  /// Verifica una compra de App Store (StoreKit 2): el servidor valida el
+  /// JWS firmado por Apple (cadena x5c contra la raíz de Apple) y activa
+  /// la suscripción de la cuenta.
+  Future<CuentaUsuario> verificarSuscripcionApple({
+    required String jws,
+    required String productoId,
+  }) async {
+    final response = await _dio.post(
+      '/api/cuenta/suscripcion/apple/verificar',
+      data: {
+        'jws': jws,
+        'productoId': productoId,
+      },
+    );
+    final data = Map<String, dynamic>.from(response.data as Map);
+    return CuentaUsuario.fromJson(
+        Map<String, dynamic>.from(data['cuenta'] as Map));
+  }
+
   /// Revoca una sesión de compartido activa.
   /// Es idempotente ante 404: si el servidor ya no tiene la sesión (expiró,
   /// se revocó antes o el servidor se reinició), la considera ya cerrada.

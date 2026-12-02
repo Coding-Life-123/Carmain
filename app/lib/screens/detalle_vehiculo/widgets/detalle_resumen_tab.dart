@@ -10,6 +10,7 @@ import '../../../models/vehiculo.dart';
 import '../../../providers/providers.dart';
 import '../../../theme/ios_theme.dart';
 import '../../../utils/formato.dart';
+import '../../../utils/proyeccion_uso.dart';
 import '../../../widgets/asistente_linea_base_dialog.dart';
 import '../../../widgets/ios_components.dart';
 
@@ -34,7 +35,8 @@ class DetalleResumenTab extends ConsumerWidget {
     final cm = context.cmColors;
     final theme = Theme.of(context);
     final analiticaAsync = ref.watch(analiticaVehiculoProvider(vehiculo.id));
-    final kmPorDia = ref.watch(kmPorDiaProvider(vehiculo.id)).value;
+    final ritmoUso = ref.watch(ritmoUsoProvider(vehiculo.id)).value;
+    final kmPorDia = ritmoUso?.kmPorDia;
     final evaluado = planEvaluadoAsync.value;
     final plan = evaluado?.plan;
     final alertas = plan?.alertasIngenieria ?? const [];
@@ -50,6 +52,16 @@ class DetalleResumenTab extends ConsumerWidget {
           onRegistrarItem: onRegistrarItem,
         ),
 
+        // ── Obligaciones legales (M-5): SOAT / RTM / rodamiento ──
+        _SeccionObligaciones(vehiculo: vehiculo),
+
+        // ── Proyección de uso calibrada (odómetro o cambios de aceite) ──
+        _SeccionTuUso(
+          vehiculo: vehiculo,
+          plan: plan,
+          ritmoUso: ritmoUso,
+        ),
+
         // ── Finanzas y Pasaporte Digital ──
         analiticaAsync.when(
           loading: () => const SizedBox.shrink(),
@@ -60,13 +72,10 @@ class DetalleResumenTab extends ConsumerWidget {
           ),
         ),
 
-        // ── Obligaciones legales (M-5): SOAT / RTM / rodamiento ──
-        _SeccionObligaciones(vehiculo: vehiculo),
-
         // ── M-7: sugerencia proactiva de uso severo ──
         if (vehiculo.tipoUso == TipoUso.normal &&
             kmPorDia != null &&
-            kmPorDia! > 60) ...[
+            kmPorDia > 60) ...[
           const SizedBox(height: 12),
           Container(
             padding: const EdgeInsets.all(12),
@@ -89,7 +98,7 @@ class DetalleResumenTab extends ConsumerWidget {
                 const SizedBox(width: 9),
                 Expanded(
                   child: Text(
-                    'Vas a ~${kmPorDia!.toStringAsFixed(0)} km/día. Si '
+                    'Vas a ~${kmPorDia.toStringAsFixed(0)} km/día. Si '
                     'remolcas, circulas por vías destapadas o haces muchos '
                     'trayectos cortos, considera marcar "uso severo" al '
                     'editar el vehículo: los intervalos se acortan a lo que '
@@ -1034,6 +1043,163 @@ class _AlertaSwapRow extends StatelessWidget {
           ],
         ],
       ),
+    );
+  }
+}
+
+/// Tarjeta "Tu uso": muestra el ritmo diario de conducción (odómetro o
+/// cambios de aceite) junto a las fechas proyectadas del próximo aceite y el
+/// siguiente servicio general.
+class _SeccionTuUso extends StatelessWidget {
+  const _SeccionTuUso({
+    required this.vehiculo,
+    required this.plan,
+    required this.ritmoUso,
+  });
+
+  final Vehiculo vehiculo;
+  final PlanMantenimiento? plan;
+  final RitmoUso? ritmoUso;
+
+  @override
+  Widget build(BuildContext context) {
+    final cm = context.cmColors;
+    final theme = Theme.of(context);
+    final ahora = DateTime.now();
+    final ritmo = ritmoUso;
+
+    final proyeccion = ritmo == null
+        ? null
+        : calcularProyeccionServicios(
+            plan: plan,
+            kmActual: vehiculo.kilometrajeActual,
+            tipoUso: vehiculo.tipoUso,
+            kmPorDia: ritmo.kmPorDia,
+            ahora: ahora,
+          );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 20),
+        const IosSectionHeader(title: 'Tu uso'),
+        IosGroupedCard(
+          padding: const EdgeInsets.all(16),
+          child: ritmo == null
+              ? Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      CupertinoIcons.speedometer,
+                      size: 18,
+                      color: cm.textTertiary,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Actualiza tu kilometraje o registra tus cambios de aceite para predecir fechas.',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: cm.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ],
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 34,
+                          height: 34,
+                          decoration: BoxDecoration(
+                            color: cm.accentTint,
+                            borderRadius: BorderRadius.circular(9),
+                          ),
+                          child: Icon(
+                            CupertinoIcons.chart_bar_alt_fill,
+                            size: 17,
+                            color: cm.accent,
+                          ),
+                        ),
+                        const SizedBox(width: 11),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '~${ritmo.kmPorDia.round()} km/día',
+                                style: theme.textTheme.titleMedium?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                  color: cm.textPrimary,
+                                ).tabular,
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                ritmo.fuente == 'aceite'
+                                    ? 'Calculado con tus últimos ${ritmo.segmentos + 1} cambios de aceite'
+                                    : 'Según tus lecturas de odómetro',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: cm.textSecondary,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (proyeccion?.aceite != null) ...[
+                      const SizedBox(height: 12),
+                      const IosHairlineDivider(),
+                      const SizedBox(height: 10),
+                      _lineaProyeccionAceite(theme, cm, proyeccion!.aceite!),
+                    ],
+                    if (proyeccion?.siguienteGeneral != null) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        'Después: ${proyeccion!.siguienteGeneral!.item.descripcion} ~${formatearDiaMesCorto(proyeccion.siguienteGeneral!.fechaEstimada)}',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: cm.textSecondary,
+                          fontSize: 12.5,
+                        ).tabular,
+                      ),
+                    ],
+                  ],
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _lineaProyeccionAceite(
+    ThemeData theme,
+    CarMainColors cm,
+    ProyeccionItem aceite,
+  ) {
+    final String texto;
+    if (aceite.diasRestantes > 0) {
+      final fechaTxt = formatearDiaMesCorto(aceite.fechaEstimada);
+      final parteKm = aceite.proximoKm != null
+          ? ' o a ${formatearNumero(aceite.proximoKm!)} km — lo que ocurra primero'
+          : '';
+      texto =
+          'Próximo cambio de aceite: ~$fechaTxt (en ~${aceite.diasRestantes} días)$parteKm';
+    } else {
+      final parteKm = aceite.proximoKm != null
+          ? ' (${formatearKm(aceite.proximoKm!)})'
+          : '';
+      texto = 'Próximo cambio de aceite: ya cumple intervalo$parteKm';
+    }
+
+    return Text(
+      texto,
+      style: theme.textTheme.bodySmall?.copyWith(
+        color: cm.textPrimary,
+        fontWeight: FontWeight.w600,
+        fontSize: 13,
+      ).tabular,
     );
   }
 }

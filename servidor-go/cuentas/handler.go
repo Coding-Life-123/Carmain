@@ -1,13 +1,17 @@
 package cuentas
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
+	"github.com/carmain/servidor-go/pagos"
+	"github.com/carmain/servidor-go/seguridad"
 	"github.com/carmain/servidor-go/shared"
 	"github.com/gin-gonic/gin"
 )
@@ -25,6 +29,14 @@ type Handler struct {
 	// Backups almacena los backups en la nube por cuenta (M-2 Plus).
 	// nil = función deshabilitada (503).
 	Backups *BackupStore
+
+	// Pagos es el cliente de Mercado Pago Suscripciones. nil = pagos
+	// no configurados en este servidor (503 en los endpoints de suscripción).
+	Pagos *pagos.ClienteMercadoPago
+
+	// GooglePlay verifica suscripciones contra la Play Developer API.
+	// nil = Google Play Billing no configurado (503).
+	GooglePlay *pagos.ClienteGooglePlay
 }
 
 func NewHandler(store *Store) *Handler {
@@ -400,5 +412,592 @@ func (h *Handler) EliminarBackupHandler(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "no se pudo eliminar el backup"})
 		return
 	}
+	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+// ─────────────────── Suscripciones de pago (Mercado Pago) ───────────────────
+
+// iniciarSuscripcionRequest es el body de POST /api/cuenta/suscripcion/iniciar.
+type iniciarSuscripcionRequest struct {
+	Plan  string `json:"plan" binding:"required"`
+	Ciclo string `json:"ciclo" binding:"required"`
+}
+
+// pagosConfigurados valida que Mercado Pago esté disponible. Responde la
+// petición si no lo está.
+func (h *Handler) pagosConfigurados(c *gin.Context) bool {
+	if h == nil || h.Pagos == nil || !h.Pagos.Configurado() {
+		c.JSON(http.StatusServiceUnavailable, gin.H{
+			"error": "Pagos no configurados en este servidor",
+			"code":  "PAGOS_NO_CONFIGURADOS",
+		})
+		return false
+	}
+	return true
+}
+
+// IniciarSuscripcionHandler maneja POST /api/cuenta/suscripcion/iniciar:
+// crea la suscripción en Mercado Pago (status pending) y responde con el
+// init_point donde el usuario paga y vincula su tarjeta. El monto NUNCA
+// viene del cliente: se resuelve del catálogo server-side.
+func (h *Handler) IniciarSuscripcionHandler(c *gin.Context) {
+	if !h.pagosConfigurados(c) {
+		return
+	}
+	cuenta, ok := DesdeContext(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "sesión inválida"})
+		return
+	}
+
+	var req iniciarSuscripcionRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "plan y ciclo requeridos"})
+		return
+	}
+	req.Plan = strings.TrimSpace(req.Plan)
+	req.Ciclo = strings.TrimSpace(req.Ciclo)
+
+	oferta, valida := CatalogoPlanes(req.Plan, req.Ciclo)
+	if !valida {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "plan o ciclo inválido"})
+		return
+	}
+
+	// Sin suscripción duplicada: si ya tiene una viva, no crear otra.
+	if h.Store.SuscripcionActiva(cuenta.ID) {
+		c.JSON(http.StatusConflict, gin.H{
+			"error": "ya tienes una suscripción activa",
+			"code":  "SUSCRIPCION_YA_ACTIVA",
+		})
+		return
+	}
+
+	backURL := strings.TrimSpace(os.Getenv("PUBLIC_BASE_URL"))
+	sus, err := h.Pagos.CrearSuscripcion(pagos.CrearSuscripcionParams{
+		Reason:            "CarMain " + req.Plan + " (" + req.Ciclo + ")",
+		ExternalReference: cuenta.ID,
+		PayerEmail:        cuenta.Email,
+		Monto:             oferta.Monto,
+		Frequency:         oferta.Frequency,
+		BackURL:           backURL + "/pagos/resultado",
+	})
+	if err != nil {
+		log.Printf("[pagos] error creando suscripción para %s: %v", seguridad.SanitizeLog(cuenta.ID), err)
+		c.JSON(http.StatusBadGateway, gin.H{"error": "no se pudo crear la suscripción en Mercado Pago"})
+		return
+	}
+
+	if err := h.Store.VincularSuscripcion(cuenta.ID, req.Plan, req.Ciclo, ProveedorMercadoPago, sus.ID); err != nil {
+		log.Printf("[pagos] error vinculando suscripción %s: %v", seguridad.SanitizeLog(sus.ID), err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "no se pudo registrar la suscripción"})
+		return
+	}
+
+	log.Printf("[audit] suscripcion_creada cuenta=%s plan=%s ciclo=%s preapproval=%s",
+		seguridad.SanitizeLog(cuenta.ID), req.Plan, req.Ciclo, seguridad.SanitizeLog(sus.ID))
+
+	c.JSON(http.StatusCreated, gin.H{
+		"url":           sus.InitPoint,
+		"preapprovalId": sus.ID,
+		"monto":         oferta.Monto,
+		"moneda":        "COP",
+	})
+}
+
+// VerificarSuscripcionHandler maneja GET /api/cuenta/suscripcion: consulta
+// el estado en vivo en Mercado Pago ("Ya pagué"), sincroniza la cuenta y
+// devuelve la cuenta actualizada. UX instantánea sin esperar el webhook.
+func (h *Handler) VerificarSuscripcionHandler(c *gin.Context) {
+	if !h.pagosConfigurados(c) {
+		return
+	}
+	cuenta, ok := DesdeContext(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "sesión inválida"})
+		return
+	}
+
+	sincronizada, err := h.sincronizarCuenta(cuenta.ID)
+	if err != nil {
+		log.Printf("[pagos] error verificando suscripción de %s: %v",
+			seguridad.SanitizeLog(cuenta.ID), err)
+		// No es fatal para el usuario: devolver el estado local que tengamos.
+		c.JSON(http.StatusOK, gin.H{"cuenta": cuenta, "sincronizada": false})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"cuenta": sincronizada, "sincronizada": true})
+}
+
+// CancelarSuscripcionHandler maneja DELETE /api/cuenta/suscripcion:
+// cancela en Mercado Pago y marca cancelada (entitlements hasta el período
+// ya pagado — enfoque honesto).
+func (h *Handler) CancelarSuscripcionHandler(c *gin.Context) {
+	if !h.pagosConfigurados(c) {
+		return
+	}
+	cuenta, ok := DesdeContext(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "sesión inválida"})
+		return
+	}
+
+	preapprovalID, err := h.Store.PreapprovalDeCuenta(cuenta.ID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "no tienes una suscripción para cancelar"})
+		return
+	}
+
+	// Cancelar en MP primero: si falla, no dejar estados divergentes.
+	if err := h.Pagos.CancelarSuscripcion(preapprovalID); err != nil {
+		log.Printf("[pagos] error cancelando %s en MP: %v", seguridad.SanitizeLog(preapprovalID), err)
+		c.JSON(http.StatusBadGateway, gin.H{"error": "no se pudo cancelar en Mercado Pago — intenta de nuevo"})
+		return
+	}
+	if err := h.Store.CancelarSuscripcion(cuenta.ID); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "no se pudo actualizar la suscripción"})
+		return
+	}
+
+	log.Printf("[audit] suscripcion_cancelada cuenta=%s", seguridad.SanitizeLog(cuenta.ID))
+	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+// WebhookMercadoPagoHandler maneja POST /api/webhooks/mercadopago.
+// Público (MP no puede enviar nuestro X-Api-Key): protegido por la firma
+// HMAC del header x-signature. Responde siempre 200 tras procesar — los
+// reintentos de MP (cada 15 min) no deben duplicar la activación.
+func (h *Handler) WebhookMercadoPagoHandler(c *gin.Context) {
+	if h == nil || h.Pagos == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "pagos no configurados"})
+		return
+	}
+
+	// El cuerpo crudo es parte del manifiesto de la firma: leerlo entero.
+	raw, err := io.ReadAll(c.Request.Body)
+	if err != nil || len(raw) == 0 || len(raw) > 16<<10 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "cuerpo inválido"})
+		return
+	}
+
+	var notif pagos.NotificacionWebhook
+	if err := json.Unmarshal(raw, &notif); err != nil || notif.Data.ID == "" {
+		// Notificación sin data.id: nada que validar ni procesar.
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+		return
+	}
+
+	if !h.Pagos.ValidarFirmaWebhook(
+		c.GetHeader("x-signature"),
+		c.GetHeader("x-request-id"),
+		notif.Data.ID,
+		raw,
+	) {
+		log.Printf("[pagos] webhook con firma inválida rechazado (data.id=%s)",
+			seguridad.SanitizeLog(notif.Data.ID))
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "firma inválida"})
+		return
+	}
+
+	switch notif.Type {
+	case "subscription_preapproval":
+		h.procesarEventoPreapproval(notif.Data.ID)
+	case "subscription_authorized_payment":
+		h.procesarEventoPagoAutorizado(notif.Data.ID)
+	default:
+		// Tópicos que no nos interesan (payment, plans, etc.): confirmar.
+	}
+
+	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+// procesarEventoPreapproval sincroniza el estado de la suscripción.
+func (h *Handler) procesarEventoPreapproval(preapprovalID string) {
+	sus, err := h.Pagos.ObtenerPreapproval(preapprovalID)
+	if err != nil {
+		log.Printf("[pagos] error consultando preapproval %s: %v",
+			seguridad.SanitizeLog(preapprovalID), err)
+		return
+	}
+	cuentaID := sus.ExternalReference
+	if cuentaID == "" {
+		cuentaID, _ = h.Store.BuscarPorPreapproval(preapprovalID)
+	}
+	if cuentaID == "" {
+		log.Printf("[pagos] preapproval %s sin cuenta asociada",
+			seguridad.SanitizeLog(preapprovalID))
+		return
+	}
+
+	switch sus.Status {
+	case "authorized":
+		if _, err := h.Store.ActivarSuscripcion(cuentaID, "", pagos.ParsearFechaMP(sus.RawNextPayment)); err != nil {
+			log.Printf("[pagos] error activando suscripción de %s: %v",
+				seguridad.SanitizeLog(cuentaID), err)
+		} else {
+			log.Printf("[audit] suscripcion_activa cuenta=%s", seguridad.SanitizeLog(cuentaID))
+		}
+	case "cancelled":
+		if err := h.Store.CancelarSuscripcion(cuentaID); err != nil {
+			log.Printf("[pagos] error cancelando suscripción de %s: %v",
+				seguridad.SanitizeLog(cuentaID), err)
+		}
+	}
+}
+
+// procesarEventoPagoAutorizado refleja cada cobro recurrente: aprobado →
+// activa y extiende FechaFin; rechazado → past_due (MP reintenta solo).
+// Idempotente por id de pago (los reintentos de webhook no duplican).
+func (h *Handler) procesarEventoPagoAutorizado(pagoID string) {
+	if h.Store.PagoYaProcesado(pagoID) {
+		return
+	}
+	pago, err := h.Pagos.ObtenerPagoAutorizado(pagoID)
+	if err != nil {
+		log.Printf("[pagos] error consultando pago %s: %v", seguridad.SanitizeLog(pagoID), err)
+		return
+	}
+
+	preapprovalID := pago.PreapprovalID
+	cuentaID := ""
+	if preapprovalID != "" {
+		if sus, err := h.Pagos.ObtenerPreapproval(preapprovalID); err == nil {
+			cuentaID = sus.ExternalReference
+		}
+	}
+	if cuentaID == "" {
+		cuentaID, _ = h.Store.BuscarPorPreapproval(preapprovalID)
+	}
+	if cuentaID == "" {
+		log.Printf("[pagos] pago %s sin cuenta asociada", seguridad.SanitizeLog(pagoID))
+		return
+	}
+
+	switch pago.Status {
+	case "approved", "recurred":
+		if _, err := h.Store.ActivarSuscripcion(cuentaID, pagoID, time.Time{}); err != nil {
+			log.Printf("[pagos] error activando tras pago de %s: %v",
+				seguridad.SanitizeLog(cuentaID), err)
+		}
+		h.Store.MarcarPagoProcesado(pagoID, time.Now().UTC())
+	case "rejected":
+		if err := h.Store.MarcarPastDue(cuentaID, pagoID); err != nil {
+			log.Printf("[pagos] error marcando past_due a %s: %v",
+				seguridad.SanitizeLog(cuentaID), err)
+		}
+		h.Store.MarcarPagoProcesado(pagoID, time.Now().UTC())
+	}
+}
+
+// sincronizarCuenta consulta MP por la suscripción de la cuenta y refleja
+// el estado. Retorna la cuenta pública actualizada.
+func (h *Handler) sincronizarCuenta(cuentaID string) (CuentaPublica, error) {
+	preapprovalID, err := h.Store.PreapprovalDeCuenta(cuentaID)
+	if err != nil {
+		// Sin suscripción: devolver la cuenta tal cual.
+		return h.Store.CuentaPorID(cuentaID)
+	}
+	sus, err := h.Pagos.ObtenerPreapproval(preapprovalID)
+	if err != nil {
+		return CuentaPublica{}, err
+	}
+
+	switch sus.Status {
+	case "authorized":
+		if _, err := h.Store.ActivarSuscripcion(cuentaID, "", pagos.ParsearFechaMP(sus.RawNextPayment)); err != nil {
+			return CuentaPublica{}, err
+		}
+	case "cancelled":
+		if err := h.Store.CancelarSuscripcion(cuentaID); err != nil {
+			return CuentaPublica{}, err
+		}
+	}
+	return h.Store.CuentaPorID(cuentaID)
+}
+
+// PaginaResultadoPago es el back_url de Mercado Pago: página mínima que
+// invita a volver a la app y verificar ("Ya pagué").
+func PaginaResultadoPago(c *gin.Context) {
+	c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(`<!doctype html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CarMain · Pago</title>
+<style>
+body{font-family:-apple-system,system-ui,sans-serif;background:#f2f2f7;color:#1c1c1e;
+display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}
+.card{background:#fff;border-radius:16px;padding:32px 28px;max-width:340px;text-align:center;
+box-shadow:0 4px 24px rgba(0,0,0,.08)}
+h1{font-size:20px;margin:0 0 8px}
+p{font-size:14px;color:#666;line-height:1.5;margin:0}
+</style></head>
+<body><div class="card">
+<h1>Pago procesado</h1>
+<p>Gracias por tu compra. Vuelve a CarMain y toca <b>"Ya pagué"</b> para
+actualizar tu plan.</p>
+</div></body></html>`))
+}
+
+// ─────────────────── Suscripciones de tienda (Google Play / App Store) ───────────────────
+
+// aplicarEstadoGoogle refleja el subscriptionState de la Play Developer
+// API en la suscripción de la cuenta.
+func (h *Handler) aplicarEstadoGoogle(cuentaID string, sus *pagos.SuscripcionGoogle) error {
+	switch sus.Estado {
+	case pagos.GPlayActiva, pagos.GPlayCancelada:
+		// CANCELED en Google = cancelada pero vigente hasta expiry:
+		// los entitlements corren hasta el fin del período pagado.
+		_, err := h.Store.ActivarSuscripcion(cuentaID, "", sus.Expira)
+		return err
+	case pagos.GPlayGracia, pagos.GPlayEnEspera:
+		return h.Store.MarcarPastDue(cuentaID, "")
+	case pagos.GPlayExpirada, pagos.GPlayPausada:
+		return h.Store.EstablecerEstadoSuscripcion(cuentaID, EstadoSuscripcionExpirada)
+	case pagos.GPlayPendiente:
+		return nil // aún no paga: sin cambio
+	default:
+		return nil
+	}
+}
+
+// VerificarSuscripcionGoogleHandler maneja POST /api/cuenta/suscripcion/google/verificar:
+// la app Android envía el purchaseToken tras comprar con Play Billing; el
+// servidor verifica contra la Play Developer API (nunca confía en el
+// cliente) y activa la suscripción.
+func (h *Handler) VerificarSuscripcionGoogleHandler(c *gin.Context) {
+	if h == nil || h.GooglePlay == nil || !h.GooglePlay.Configurado() {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Google Play Billing no configurado en este servidor"})
+		return
+	}
+	cuenta, ok := DesdeContext(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "sesión inválida"})
+		return
+	}
+
+	var req struct {
+		PurchaseToken string `json:"purchaseToken" binding:"required"`
+		ProductoID    string `json:"productoId" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "purchaseToken y productoId requeridos"})
+		return
+	}
+
+	sus, err := h.GooglePlay.VerificarSuscripcion(req.PurchaseToken)
+	if err != nil {
+		log.Printf("[pagos] google: error verificando compra de %s: %v",
+			seguridad.SanitizeLog(cuenta.ID), err)
+		c.JSON(http.StatusBadGateway, gin.H{"error": "no se pudo verificar la compra con Google Play"})
+		return
+	}
+
+	// La compra debe ser de ESTA cuenta (obfuscatedExternalAccountId =
+	// cuentaID enviado en applicationUserName al comprar) y del producto
+	// declarado — un token ajeno no activa nada.
+	if sus.CuentaID != "" && sus.CuentaID != cuenta.ID {
+		c.JSON(http.StatusForbidden, gin.H{"error": "la compra no pertenece a esta cuenta"})
+		return
+	}
+	if sus.ProductoID != "" && sus.ProductoID != req.ProductoID {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "producto de la compra no coincide"})
+		return
+	}
+	plan, ciclo, valido := PlanPorProductoTienda(req.ProductoID)
+	if !valido {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "producto no reconocido"})
+		return
+	}
+
+	// Vincular (si es la primera compra de tienda) y aplicar el estado.
+	if !h.Store.SuscripcionActiva(cuenta.ID) {
+		if err := h.Store.VincularSuscripcion(cuenta.ID, plan, ciclo, ProveedorGooglePlay, req.PurchaseToken); err != nil {
+			// Puede ser pending previa del mismo proveedor: continuar.
+			log.Printf("[pagos] google: vinculando %s: %v", seguridad.SanitizeLog(cuenta.ID), err)
+		}
+	}
+	if err := h.aplicarEstadoGoogle(cuenta.ID, sus); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "no se pudo actualizar la suscripción"})
+		return
+	}
+
+	log.Printf("[audit] suscripcion_google cuenta=%s estado=%s", seguridad.SanitizeLog(cuenta.ID), sus.Estado)
+	pub, _ := h.Store.CuentaPorID(cuenta.ID)
+	c.JSON(http.StatusOK, gin.H{"cuenta": pub})
+}
+
+// WebhookGooglePlayHandler maneja POST /api/webhooks/googleplay: la
+// Cloud Function que puentea el Pub/Sub de RTDN reenvía la notificación.
+// Autenticación por token compartido (el puente es el único emisor
+// legítimo). "El RTDN es pista, la API es verdad": re-verificar siempre.
+func (h *Handler) WebhookGooglePlayHandler(c *gin.Context) {
+	if h == nil || h.GooglePlay == nil || !h.GooglePlay.Configurado() {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Google Play Billing no configurado"})
+		return
+	}
+	if !seguridad.TokenConstante(os.Getenv("GOOGLEPLAY_BRIDGE_TOKEN"), c.GetHeader("X-Bridge-Token")) {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "token del puente inválido"})
+		return
+	}
+
+	var notif pagos.NotificacionRTDN
+	if err := c.ShouldBindJSON(&notif); err != nil || notif.Subscription == nil ||
+		notif.Subscription.PurchaseToken == "" {
+		// Sobre sin subscriptionNotification (test/voided): confirmar.
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+		return
+	}
+
+	// La API es la verdad: re-verificar el estado real.
+	sus, err := h.GooglePlay.VerificarSuscripcion(notif.Subscription.PurchaseToken)
+	if err != nil {
+		log.Printf("[pagos] google RTDN: error verificando token: %v", err)
+		c.JSON(http.StatusOK, gin.H{"ok": true}) // confirmar: reintenta MP... el puente
+		return
+	}
+	cuentaID := sus.CuentaID
+	if cuentaID == "" {
+		cuentaID, _ = h.Store.BuscarPorPreapproval(notif.Subscription.PurchaseToken)
+	}
+	if cuentaID == "" {
+		log.Printf("[pagos] google RTDN sin cuenta asociada (token=%s)",
+			seguridad.SanitizeLog(notif.Subscription.PurchaseToken))
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+		return
+	}
+	if err := h.aplicarEstadoGoogle(cuentaID, sus); err != nil {
+		log.Printf("[pagos] google RTDN: error aplicando estado a %s: %v",
+			seguridad.SanitizeLog(cuentaID), err)
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+// aplicarNotificacionApple refleja una App Store Server Notification V2.
+func (h *Handler) aplicarNotificacionApple(cuentaID string, notif *pagos.NotificacionAppStore) {
+	// El signedTransactionInfo embebido trae la transacción firmada.
+	if notif.Data.SignedTransactionInfo == "" {
+		return
+	}
+	tx, err := pagos.ValidarTransaccionApple(notif.Data.SignedTransactionInfo)
+	if err != nil {
+		log.Printf("[pagos] apple: transacción de notificación inválida: %v", err)
+		return
+	}
+	if tx.AppAccountToken != "" && tx.AppAccountToken != cuentaID {
+		log.Printf("[pagos] apple: notificación de otra cuenta, ignorada")
+		return
+	}
+
+	switch notif.NotificationType {
+	case "SUBSCRIBED", "DID_RENEW":
+		if _, err := h.Store.ActivarSuscripcion(cuentaID, "", time.UnixMilli(tx.ExpiresDate)); err != nil {
+			log.Printf("[pagos] apple: activando %s: %v", seguridad.SanitizeLog(cuentaID), err)
+		}
+	case "DID_FAIL_TO_RENEW":
+		// Con subtype GRACE_PERIOD el plan sigue mientras Apple reintenta.
+		if notif.Subtype == "GRACE_PERIOD" {
+			_ = h.Store.MarcarPastDue(cuentaID, "")
+		} else {
+			_ = h.Store.MarcarPastDue(cuentaID, "")
+		}
+	case "EXPIRED", "GRACE_PERIOD_EXPIRED":
+		_ = h.Store.EstablecerEstadoSuscripcion(cuentaID, EstadoSuscripcionExpirada)
+	case "REFUND", "REVOKE":
+		_ = h.Store.EstablecerEstadoSuscripcion(cuentaID, EstadoSuscripcionCancelada)
+	}
+}
+
+// VerificarSuscripcionAppleHandler maneja POST /api/cuenta/suscripcion/apple/verificar:
+// la app iOS envía el JWS firmado de la transacción de StoreKit 2; el
+// servidor valida la cadena x5c contra la raíz de Apple y activa.
+func (h *Handler) VerificarSuscripcionAppleHandler(c *gin.Context) {
+	cuenta, ok := DesdeContext(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "sesión inválida"})
+		return
+	}
+
+	var req struct {
+		JWS        string `json:"jws" binding:"required"`
+		ProductoID string `json:"productoId" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "jws y productoId requeridos"})
+		return
+	}
+
+	tx, err := pagos.ValidarTransaccionApple(req.JWS)
+	if err != nil {
+		log.Printf("[pagos] apple: JWS inválido de %s: %v", seguridad.SanitizeLog(cuenta.ID), err)
+		c.JSON(http.StatusBadRequest, gin.H{"error": "transacción de App Store inválida"})
+		return
+	}
+
+	// appAccountToken = cuentaID enviado al comprar: la compra es de ESTA cuenta.
+	if tx.AppAccountToken != "" && tx.AppAccountToken != cuenta.ID {
+		c.JSON(http.StatusForbidden, gin.H{"error": "la compra no pertenece a esta cuenta"})
+		return
+	}
+	if tx.ProductID != "" && tx.ProductID != req.ProductoID {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "producto de la compra no coincide"})
+		return
+	}
+	plan, ciclo, valido := PlanPorProductoTienda(req.ProductoID)
+	if !valido {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "producto no reconocido"})
+		return
+	}
+	if !tx.Vigente(time.Now()) {
+		c.JSON(http.StatusConflict, gin.H{"error": "la transacción no está vigente"})
+		return
+	}
+
+	if !h.Store.SuscripcionActiva(cuenta.ID) {
+		if err := h.Store.VincularSuscripcion(cuenta.ID, plan, ciclo, ProveedorAppStore, tx.OriginalTransactionID); err != nil {
+			log.Printf("[pagos] apple: vinculando %s: %v", seguridad.SanitizeLog(cuenta.ID), err)
+		}
+	}
+	if _, err := h.Store.ActivarSuscripcion(cuenta.ID, "", time.UnixMilli(tx.ExpiresDate)); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "no se pudo activar la suscripción"})
+		return
+	}
+
+	log.Printf("[audit] suscripcion_apple cuenta=%s", seguridad.SanitizeLog(cuenta.ID))
+	pub, _ := h.Store.CuentaPorID(cuenta.ID)
+	c.JSON(http.StatusOK, gin.H{"cuenta": pub})
+}
+
+// WebhookAppStoreHandler maneja POST /api/webhooks/appstore: App Store
+// Server Notifications V2 (signedPayload JWS firmado por Apple — la firma
+// ES256 contra la raíz embebida ES la autenticación).
+func (h *Handler) WebhookAppStoreHandler(c *gin.Context) {
+	var req struct {
+		SignedPayload string `json:"signedPayload" binding:"required"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "signedPayload requerido"})
+		return
+	}
+
+	notif, err := pagos.ValidarNotificacionAppStore(req.SignedPayload)
+	if err != nil {
+		log.Printf("[pagos] apple webhook: payload inválido: %v", err)
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "payload inválido"})
+		return
+	}
+
+	// Resolver la cuenta desde la transacción embebida (appAccountToken).
+	cuentaID := ""
+	if notif.Data.SignedTransactionInfo != "" {
+		if tx, err := pagos.ValidarTransaccionApple(notif.Data.SignedTransactionInfo); err == nil {
+			cuentaID = tx.AppAccountToken
+		}
+	}
+	if cuentaID == "" {
+		log.Printf("[pagos] apple webhook %s sin cuenta asociada", notif.NotificationType)
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+		return
+	}
+
+	h.aplicarNotificacionApple(cuentaID, notif)
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }

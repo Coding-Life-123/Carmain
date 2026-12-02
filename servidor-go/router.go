@@ -9,6 +9,7 @@ import (
 
 	"github.com/carmain/servidor-go/biblioteca"
 	"github.com/carmain/servidor-go/cuentas"
+	"github.com/carmain/servidor-go/pagos"
 	"github.com/carmain/servidor-go/relay"
 	"github.com/carmain/servidor-go/seguridad"
 	"github.com/carmain/servidor-go/shared"
@@ -86,6 +87,11 @@ func nuevoRouterConCuentas(apiKey string, rl *seguridad.RateLimiter, store *cuen
 	}
 	ch.Backups = cuentas.NewBackupStore(backupDir)
 
+	// Suscripciones de pago (Mercado Pago): nil si MP_ACCESS_TOKEN no está
+	// configurado — los endpoints responden 503 en ese caso.
+	ch.Pagos = pagos.DesdeEnv()
+	ch.GooglePlay = pagos.GooglePlayDesdeEnv()
+
 	rlSesion := seguridad.NewRateLimiter(30, time.Minute)
 	rlRegistro := seguridad.NewRateLimiter(10, time.Hour)
 	rlGlobal := seguridad.NewRateLimiter(300, time.Minute)
@@ -99,6 +105,31 @@ func nuevoRouterConCuentas(apiKey string, rl *seguridad.RateLimiter, store *cuen
 	r.GET("/api/sesion/:codigo", rlSesion.Middleware(), h.ObtenerSesionPublicaHandler)
 	r.GET("/api/sesion/:codigo/eventos", rlSesion.Middleware(), h.EventosSesionPublicaHandler)
 	r.POST("/api/sesion/:codigo/propuesta", rlSesion.Middleware(), h.EnviarPropuestaMecanicoHandler)
+
+	// Webhook de Mercado Pago (público: MP no puede enviar nuestro
+	// X-Api-Key — protegido por la firma HMAC del header x-signature) y
+	// página de retorno del checkout (back_url).
+	r.POST("/api/webhooks/mercadopago",
+		rlSesion.Middleware(),
+		seguridad.MaxBodyBytesMiddleware(16<<10),
+		ch.WebhookMercadoPagoHandler,
+	)
+	r.GET("/pagos/resultado", cuentas.PaginaResultadoPago)
+
+	// Webhooks de tienda: RTDN de Google Play (puente Pub/Sub → Cloud
+	// Function → aquí, autenticado por token compartido) y App Store
+	// Server Notifications V2 (el signedPayload JWS firmado por Apple
+	// ES la autenticación).
+	r.POST("/api/webhooks/googleplay",
+		rlSesion.Middleware(),
+		seguridad.MaxBodyBytesMiddleware(16<<10),
+		ch.WebhookGooglePlayHandler,
+	)
+	r.POST("/api/webhooks/appstore",
+		rlSesion.Middleware(),
+		seguridad.MaxBodyBytesMiddleware(64<<10),
+		ch.WebhookAppStoreHandler,
+	)
 
 	// Web del Mecánico
 	mHandler := webmecanico.Handler()
@@ -143,6 +174,31 @@ func nuevoRouterConCuentas(apiKey string, rl *seguridad.RateLimiter, store *cuen
 		api.POST("/cuenta/backup", ch.MiddlewareRequerido(), ch.GuardarBackupHandler)
 		api.GET("/cuenta/backup", ch.MiddlewareRequerido(), ch.ObtenerBackupHandler)
 		api.DELETE("/cuenta/backup", ch.MiddlewareRequerido(), ch.EliminarBackupHandler)
+
+		// Suscripciones de pago (Mercado Pago): iniciar (crea el preapproval
+		// y devuelve init_point), verificar ("Ya pagué" — consulta MP en
+		// vivo) y cancelar.
+		api.POST("/cuenta/suscripcion/iniciar",
+			seguridad.MaxBodyBytesMiddleware(4<<10),
+			ch.MiddlewareRequerido(),
+			ch.IniciarSuscripcionHandler,
+		)
+		api.GET("/cuenta/suscripcion", ch.MiddlewareRequerido(), ch.VerificarSuscripcionHandler)
+		api.DELETE("/cuenta/suscripcion", ch.MiddlewareRequerido(), ch.CancelarSuscripcionHandler)
+
+		// Verificación de compras de tienda: la app envía el purchaseToken
+		// (Google Play) o el JWS de la transacción (App Store) y el servidor
+		// verifica contra la API/firma correspondiente antes de activar.
+		api.POST("/cuenta/suscripcion/google/verificar",
+			seguridad.MaxBodyBytesMiddleware(8<<10),
+			ch.MiddlewareRequerido(),
+			ch.VerificarSuscripcionGoogleHandler,
+		)
+		api.POST("/cuenta/suscripcion/apple/verificar",
+			seguridad.MaxBodyBytesMiddleware(64<<10),
+			ch.MiddlewareRequerido(),
+			ch.VerificarSuscripcionAppleHandler,
+		)
 
 		// Endpoints de IA (protegidos por cuenta autenticada + rate limit)
 		api.GET("/plan", ch.MiddlewareRequerido(), rl.Middleware(), h.PlanHandler)

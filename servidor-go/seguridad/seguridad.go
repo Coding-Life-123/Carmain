@@ -295,3 +295,13 @@ func (fb *FailureBlocker) purgarLocked(ahora time.Time) {
 		delete(fb.entradas, vieja)
 	}
 }
+
+// TokenConstante compara dos tokens en tiempo constante (para secretos
+// compartidos de puentes de webhooks, p. ej. la Cloud Function de RTDN).
+// Un token vacío configurado NUNCA valida (fail closed).
+func TokenConstante(esperado, provisto string) bool {
+	if esperado == "" || provisto == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(esperado), []byte(provisto)) == 1
+}

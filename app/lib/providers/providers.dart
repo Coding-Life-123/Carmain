@@ -16,6 +16,7 @@ import '../services/api_config.dart';
 import '../services/backup_service.dart';
 import '../services/pasaporte_pdf_service.dart';
 import '../utils/analitica_vehiculo.dart';
+import '../utils/proyeccion_uso.dart';
 import '../widgets/estado_plan.dart';
 import 'suscripcion_providers.dart';
 
@@ -286,10 +287,12 @@ class VehiculoResumen {
   const VehiculoResumen({
     required this.vehiculo,
     required this.resumen,
+    this.fechaProximoServicio,
   });
 
   final Vehiculo vehiculo;
   final ResumenPlan resumen;
+  final DateTime? fechaProximoServicio;
 
   bool get tienePendientes => resumen.vencidos > 0 || resumen.proximos > 0;
 }
@@ -305,14 +308,25 @@ final vehiculosGarajeProvider =
     final items = <VehiculoResumen>[];
     for (final v in vehiculos) {
       final plan = ref.watch(planProvider(v.id)).value;
+      final ritmo = ref.watch(ritmoUsoProvider(v.id)).value;
+      final kmPorDia = ritmo?.kmPorDia;
+      final proyeccion = calcularProyeccionServicios(
+        plan: plan,
+        kmActual: v.kilometrajeActual,
+        tipoUso: v.tipoUso,
+        kmPorDia: kmPorDia,
+        ahora: ahora,
+      );
       items.add(VehiculoResumen(
         vehiculo: v,
         resumen: ResumenPlan.de(
           plan,
           v.kilometrajeActual,
           v.tipoUso,
+          kmPorDia: kmPorDia,
           ahora: ahora,
         ),
+        fechaProximoServicio: proyeccion?.proximoCualquiera?.fechaEstimada,
       ));
     }
     final ordenOriginal = {
@@ -405,7 +419,7 @@ final planEvaluadoProvider =
     Provider.family<AsyncValue<PlanEvaluado>, String>((ref, vehiculoId) {
   final vehiculoAsync = ref.watch(vehiculoProvider(vehiculoId));
   final planAsync = ref.watch(planProvider(vehiculoId));
-  final kmPorDia = ref.watch(kmPorDiaProvider(vehiculoId)).value;
+  final kmPorDia = ref.watch(ritmoUsoProvider(vehiculoId)).value?.kmPorDia;
 
   if (vehiculoAsync.isLoading || planAsync.isLoading) {
     return const AsyncValue.loading();
@@ -482,6 +496,42 @@ final kmPorDiaProvider =
   return ref.watch(repositoryProvider).calcularKmPorDia(vehiculoId);
 });
 
+/// Ritmo de uso fusionado: prioriza odómetro fresco (≤90 días) y, si está
+/// estancado o sin lecturas, calibra con cambios de aceite consecutivos.
+final ritmoUsoProvider =
+    Provider.family<AsyncValue<RitmoUso?>, String>((ref, vehiculoId) {
+  final kmAsync = ref.watch(kmPorDiaProvider(vehiculoId));
+  final regAsync = ref.watch(registrosProvider(vehiculoId));
+  final lecturasAsync = ref.watch(lecturasProvider(vehiculoId));
+
+  if (kmAsync.isLoading || regAsync.isLoading) {
+    return const AsyncValue.loading();
+  }
+
+  final ahora = DateTime.now();
+  final kmOdometro = kmAsync.value;
+  final registros = regAsync.value ?? const <RegistroMantenimiento>[];
+
+  var odometroFresco = true;
+  if (!lecturasAsync.isLoading && !lecturasAsync.hasError) {
+    final lecturas = lecturasAsync.value ?? const <LecturaKilometrajeRow>[];
+    if (lecturas.isNotEmpty) {
+      final limite90d = ahora.subtract(const Duration(days: 90));
+      odometroFresco =
+          lecturas.where((l) => !l.fecha.isBefore(limite90d)).length >= 2;
+    }
+  }
+
+  final ritmoAceite = calcularRitmoPorCambiosDeAceite(registros, ahora: ahora);
+  return AsyncValue.data(
+    mejorRitmo(
+      ritmoOdometro: kmOdometro,
+      odometroFresco: odometroFresco,
+      ritmoAceite: ritmoAceite,
+    ),
+  );
+});
+
 /// Lecturas de odómetro de un vehículo (para analítica de span — M-10).
 final lecturasProvider =
     FutureProvider.family<List<LecturaKilometrajeRow>, String>(
@@ -514,7 +564,8 @@ final analiticaVehiculoProvider =
   }
   final plan = await ref.watch(planProvider(vehiculoId).future);
   final registros = await ref.watch(registrosProvider(vehiculoId).future);
-  final kmPorDia = await ref.watch(kmPorDiaProvider(vehiculoId).future);
+  final kmOdometro = await ref.watch(kmPorDiaProvider(vehiculoId).future);
+  final kmPorDia = ref.watch(ritmoUsoProvider(vehiculoId)).value?.kmPorDia ?? kmOdometro;
 
   // M-10: el span de odómetro da un costo/km más fiel que el span de
   // registros. No fatal: sin lecturas (o con error de DB) el cálculo

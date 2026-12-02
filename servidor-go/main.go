@@ -14,6 +14,7 @@ import (
 
 	"github.com/carmain/servidor-go/biblioteca"
 	"github.com/carmain/servidor-go/cuentas"
+	"github.com/carmain/servidor-go/pagos"
 	"github.com/carmain/servidor-go/shared"
 	"github.com/gin-gonic/gin"
 	"github.com/joho/godotenv"
@@ -76,6 +77,43 @@ func main() {
 		for range ticker.C {
 			log.Printf("[telemetria] sesiones_taller_activas=%d cuentas=%d",
 				shared.Sesiones.ContarActivas(), store.ContarCuentas())
+		}
+	}()
+
+	// Reconciliación diaria de suscripciones de pago: degrada las past_due
+	// cuya gracia venció y re-consulta Mercado Pago por las suscripciones
+	// activas cuyo período pasó (red de seguridad si un webhook se perdió).
+	go func() {
+		clienteMP := pagos.DesdeEnv()
+		ticker := time.NewTicker(24 * time.Hour)
+		defer ticker.Stop()
+		for range ticker.C {
+			expiradas := store.ExpirarSuscripciones(time.Now().UTC())
+			if expiradas > 0 {
+				log.Printf("[pagos] %d suscripción(es) expiraron tras la gracia past_due", expiradas)
+			}
+			if clienteMP == nil {
+				continue
+			}
+			for _, cuentaID := range store.SuscripcionesParaReconciliar(time.Now().UTC()) {
+				preapprovalID, err := store.PreapprovalDeCuenta(cuentaID)
+				if err != nil {
+					continue
+				}
+				sus, err := clienteMP.ObtenerPreapproval(preapprovalID)
+				if err != nil {
+					log.Printf("[pagos] reconciliación: error consultando %s: %v", preapprovalID, err)
+					continue
+				}
+				switch sus.Status {
+				case "authorized":
+					if _, err := store.ActivarSuscripcion(cuentaID, "", pagos.ParsearFechaMP(sus.RawNextPayment)); err == nil {
+						log.Printf("[pagos] reconciliación: suscripción de %s renovada", cuentaID)
+					}
+				case "cancelled":
+					_ = store.CancelarSuscripcion(cuentaID)
+				}
+			}
 		}
 	}()
 

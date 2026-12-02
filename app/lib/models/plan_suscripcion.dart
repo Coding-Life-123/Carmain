@@ -105,6 +105,45 @@ class EntitlementsPlan {
       };
 }
 
+/// Estado de la suscripción de pago de la cuenta.
+class SuscripcionUsuario {
+  const SuscripcionUsuario({
+    required this.estado,
+    required this.plan,
+    required this.ciclo,
+    this.proveedor,
+    this.fechaFin,
+  });
+
+  /// activa | past_due | cancelada | expirada | pending.
+  final String estado;
+  final String plan;
+  final String ciclo;
+
+  /// mercadopago | google_play | app_store (null en suscripciones viejas).
+  final String? proveedor;
+  final DateTime? fechaFin;
+
+  bool get activa =>
+      estado == 'activa' ||
+      // Gracia tras cobro rechazado: conserva entitlements mientras el
+      // proveedor reintenta (MP/Apple) o está en grace period (Google).
+      estado == 'past_due';
+
+  bool get esDeTienda =>
+      proveedor == 'google_play' || proveedor == 'app_store';
+
+  factory SuscripcionUsuario.fromJson(Map<String, dynamic> json) {
+    return SuscripcionUsuario(
+      estado: (json['estado'] as String?) ?? '',
+      plan: (json['plan'] as String?) ?? '',
+      ciclo: (json['ciclo'] as String?) ?? '',
+      proveedor: json['proveedor'] as String?,
+      fechaFin: DateTime.tryParse(json['fechaFin'] as String? ?? ''),
+    );
+  }
+}
+
 /// Cuenta de usuario autenticada en el servidor Go.
 class CuentaUsuario {
   const CuentaUsuario({
@@ -115,6 +154,7 @@ class CuentaUsuario {
     required this.ciclo,
     required this.vehiculoIds,
     required this.entitlements,
+    this.suscripcion,
   });
 
   final String id;
@@ -125,9 +165,13 @@ class CuentaUsuario {
   final List<String> vehiculoIds;
   final EntitlementsPlan entitlements;
 
+  /// Suscripción de pago (Mercado Pago) si la cuenta tiene una.
+  final SuscripcionUsuario? suscripcion;
+
   factory CuentaUsuario.fromJson(Map<String, dynamic> json) {
     final plan = TipoPlanSuscripcion.fromApi(json['plan'] as String?);
     final entJson = json['entitlements'];
+    final susJson = json['suscripcion'];
     return CuentaUsuario(
       id: (json['id'] as String?) ?? '',
       email: (json['email'] as String?) ?? '',
@@ -140,6 +184,9 @@ class CuentaUsuario {
       entitlements: entJson is Map<String, dynamic>
           ? EntitlementsPlan.fromJson(entJson)
           : EntitlementsPlan.porPlan(plan),
+      suscripcion: susJson is Map<String, dynamic>
+          ? SuscripcionUsuario.fromJson(susJson)
+          : null,
     );
   }
 
