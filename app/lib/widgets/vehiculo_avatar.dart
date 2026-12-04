@@ -1,10 +1,10 @@
-import 'dart:io';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 import '../models/enums.dart';
 import '../models/vehiculo.dart';
 import '../theme/ios_theme.dart';
+import '../utils/media_storage.dart';
 
 /// Tipos de silueta según la morfología del vehículo.
 enum TipoSiluetaVehiculo {
@@ -98,13 +98,37 @@ const Map<String, String> _dominiosLogoMotoAlternativos = {
   'zero': 'zeromotorcycles.com',
 };
 
+/// Marcas compartidas cuyo logo en `car-logos-dataset` incluye texto debajo
+/// del emblema, mientras que `vehicle-logos-dataset` ofrece solo el símbolo
+/// sencillo (p. ej. únicamente la "S" roja de Suzuki).
+const Set<String> _marcasSoloSimboloEnVehicleLogos = {
+  'suzuki',
+};
+
+/// Resuelve el asset local empaquetado para marcas/variantes cuyo logo en
+/// datasets públicos no existe, tiene resolución mínima (p. ej. favicon 16x16
+/// de Bajaj) o difiere según el tipo de vehículo (p. ej. el ala roja de Honda
+/// para motocicletas frente a la "H" de automóviles).
+String? resolverAssetLogoMarca(
+  String marca, {
+  TipoVehiculo? tipoVehiculo,
+}) {
+  final slug = normalizarMarcaSlug(marca);
+  if (slug.isEmpty) return null;
+  if (slug == 'bajaj') return 'assets/images/marcas/bajaj.png';
+  if (slug == 'honda' && tipoVehiculo == TipoVehiculo.motocicleta) {
+    return 'assets/images/marcas/honda_moto.png';
+  }
+  return null;
+}
+
 /// Resuelve en orden de prioridad las URLs candidatas para el logo de [marca].
 ///
-/// Las marcas compartidas carro/moto (`honda`, `bmw`, `suzuki`, `ktm`, `triumph`,
-/// `peugeot`) y las marcas de automóviles usan `car-logos-dataset` (thumbnails
-/// optimizados) con fallback a `vehicle-logos-dataset`. Las marcas exclusivas de
-/// motocicleta van directo a `vehicle-logos-dataset` (PNGs verificados) o al
-/// dominio oficial para marcas regionales sin cobertura en datasets públicos.
+/// Las marcas compartidas carro/moto (`honda` en automóvil, `bmw`, `ktm`,
+/// `triumph`, `peugeot`) y las marcas de automóviles usan `car-logos-dataset`
+/// (thumbnails optimizados) con fallback a `vehicle-logos-dataset`. Las marcas
+/// exclusivas de motocicleta —y aquellas cuyo símbolo limpio sin texto está en
+/// `vehicle-logos-dataset`, como `suzuki`— priorizan `vehicle-logos-dataset`.
 List<String> resolverUrlsLogoMarca(
   String marca, {
   TipoVehiculo? tipoVehiculo,
@@ -125,17 +149,16 @@ List<String> resolverUrlsLogoMarca(
     ];
   }
 
-  if (_marcasMotoEnVehicleLogos.contains(slug)) {
+  if (_marcasSoloSimboloEnVehicleLogos.contains(slug) ||
+      _marcasMotoEnVehicleLogos.contains(slug)) {
     return [urlVehicleLogos, urlCarLogos];
   }
 
   if (tipoVehiculo == TipoVehiculo.motocicleta) {
     const compartidasConCarLogos = {
       'bmw',
-      'honda',
       'ktm',
       'peugeot',
-      'suzuki',
       'triumph',
     };
     if (compartidasConCarLogos.contains(slug)) {
@@ -435,6 +458,7 @@ class VehiculoAvatar extends StatelessWidget {
     super.key,
     required this.marca,
     this.vehiculo,
+    this.tipoVehiculo,
     this.fotoPath,
     this.size = 56,
     this.width,
@@ -446,6 +470,7 @@ class VehiculoAvatar extends StatelessWidget {
 
   final String marca;
   final Vehiculo? vehiculo;
+  final TipoVehiculo? tipoVehiculo;
   final String? fotoPath;
   final double size;
   final double? width;
@@ -465,29 +490,28 @@ class VehiculoAvatar extends StatelessWidget {
     final h = height ?? size;
     final dpr = MediaQuery.devicePixelRatioOf(context);
     final cacheW = (w * dpr).round().clamp(32, 1024);
-    final cacheH = (h * dpr).round().clamp(32, 1024);
 
     // 1. Si el vehículo tiene una foto personalizada guardada localmente.
-    // Sin existsSync() en build(): Image.file decodifica fuera del hilo UI
-    // y si el archivo no existe dispara errorBuilder hacia el logo de marca.
+    // Sin existsSync() en build(): en móvil decodifica fuera del hilo UI y
+    // en Web usa Data URI o dispara errorBuilder hacia el logo de marca.
     final rutaEfectiva = fotoPath ?? vehiculo?.fotoPath;
     if (rutaEfectiva != null && rutaEfectiva.isNotEmpty) {
       return ClipRRect(
         borderRadius: BorderRadius.circular(borderRadius),
-        child: Image.file(
-          File(rutaEfectiva),
+        child: construirImagenLocal(
+          rutaEfectiva,
           width: w,
           height: h,
           cacheWidth: cacheW,
-          cacheHeight: cacheH,
           fit: BoxFit.cover,
+          filterQuality: FilterQuality.medium,
           errorBuilder: (_, _, _) =>
-              _buildLogo(context, cs, cm, w, h, cacheW, cacheH),
+              _buildLogo(context, cs, cm, w, h, cacheW),
         ),
       );
     }
 
-    return _buildLogo(context, cs, cm, w, h, cacheW, cacheH);
+    return _buildLogo(context, cs, cm, w, h, cacheW);
   }
 
   Widget _buildLogo(
@@ -497,11 +521,15 @@ class VehiculoAvatar extends StatelessWidget {
     double w,
     double h,
     int cacheW,
-    int cacheH,
   ) {
+    final tipoEfectivo = tipoVehiculo ?? vehiculo?.tipoVehiculo;
+    final assetPath = resolverAssetLogoMarca(
+      marca,
+      tipoVehiculo: tipoEfectivo,
+    );
     final urls = resolverUrlsLogoMarca(
       marca,
-      tipoVehiculo: vehiculo?.tipoVehiculo,
+      tipoVehiculo: tipoEfectivo,
     );
 
     // Los PNG de marcas (Toyota, KIA, Ford, etc.) traen tintas oscuras
@@ -512,7 +540,34 @@ class VehiculoAvatar extends StatelessWidget {
         (isDark ? const Color(0xFFF2F2F7) : const Color(0xFFF7F8FB));
     final fgFallback =
         bg.computeLuminance() > 0.5 ? const Color(0xFF1C1C1E) : Colors.white;
-    final paddingLogo = (w < h ? w : h) * 0.12;
+    final paddingLogo = (w < h ? w : h) * 0.15;
+
+    final Widget contenidoLogo;
+    if (assetPath != null) {
+      contenidoLogo = Image.asset(
+        assetPath,
+        fit: BoxFit.contain,
+        width: w,
+        height: h,
+        cacheWidth: cacheW,
+        filterQuality: FilterQuality.medium,
+        errorBuilder: (_, _, _) => _buildNetworkOrFallback(
+          urls,
+          w: w,
+          h: h,
+          cacheW: cacheW,
+          fgFallback: fgFallback,
+        ),
+      );
+    } else {
+      contenidoLogo = _buildNetworkOrFallback(
+        urls,
+        w: w,
+        h: h,
+        cacheW: cacheW,
+        fgFallback: fgFallback,
+      );
+    }
 
     return Container(
       width: w,
@@ -531,23 +586,33 @@ class VehiculoAvatar extends StatelessWidget {
         borderRadius: BorderRadius.circular(borderRadius - 0.6),
         child: Padding(
           padding: EdgeInsets.all(paddingLogo),
-          child: urls.isEmpty
-              ? _FallbackMarca(
-                  marca: marca,
-                  color: fgFallback,
-                  size: h * 0.42,
-                )
-              : _buildNetworkImageCascade(
-                  urls,
-                  0,
-                  w: w,
-                  h: h,
-                  cacheW: cacheW,
-                  cacheH: cacheH,
-                  fgFallback: fgFallback,
-                ),
+          child: contenidoLogo,
         ),
       ),
+    );
+  }
+
+  Widget _buildNetworkOrFallback(
+    List<String> urls, {
+    required double w,
+    required double h,
+    required int cacheW,
+    required Color fgFallback,
+  }) {
+    if (urls.isEmpty) {
+      return _FallbackMarca(
+        marca: marca,
+        color: fgFallback,
+        size: h * 0.42,
+      );
+    }
+    return _buildNetworkImageCascade(
+      urls,
+      0,
+      w: w,
+      h: h,
+      cacheW: cacheW,
+      fgFallback: fgFallback,
     );
   }
 
@@ -557,7 +622,6 @@ class VehiculoAvatar extends StatelessWidget {
     required double w,
     required double h,
     required int cacheW,
-    required int cacheH,
     required Color fgFallback,
   }) {
     if (index >= urls.length) {
@@ -568,13 +632,16 @@ class VehiculoAvatar extends StatelessWidget {
       );
     }
 
+    // Solo se especifica memCacheWidth (sin memCacheHeight) porque ResizeImage
+    // usa ResizeImagePolicy.exact y aplastaría logos panorámicos (p. ej. 385x256
+    // de Toyota/Lamborghini) contra un cuadrado 1:1.
     return CachedNetworkImage(
       imageUrl: urls[index],
       fit: BoxFit.contain,
       width: w,
       height: h,
       memCacheWidth: cacheW,
-      memCacheHeight: cacheH,
+      filterQuality: FilterQuality.medium,
       httpHeaders: const {'Accept': 'image/png,image/*'},
       fadeInDuration: const Duration(milliseconds: 180),
       errorWidget: (_, _, _) => index + 1 < urls.length
@@ -584,7 +651,6 @@ class VehiculoAvatar extends StatelessWidget {
               w: w,
               h: h,
               cacheW: cacheW,
-              cacheH: cacheH,
               fgFallback: fgFallback,
             )
           : _FallbackMarca(

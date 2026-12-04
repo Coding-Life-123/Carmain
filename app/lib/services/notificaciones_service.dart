@@ -37,7 +37,7 @@ class NotificacionesService {
   /// Inicializa el plugin, la zona horaria local y pide permisos
   /// (Android 13+ / iOS). Idempotente.
   Future<void> inicializar() async {
-    if (_inicializado) return;
+    if (kIsWeb || _inicializado) return;
     try {
       tzdata.initializeTimeZones();
       try {

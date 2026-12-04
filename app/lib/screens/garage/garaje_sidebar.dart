@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -68,12 +69,20 @@ class _GarajeSidebarState extends ConsumerState<GarajeSidebar> {
       final resultado = await FilePicker.platform.pickFiles(
         type: FileType.custom,
         allowedExtensions: ['json'],
+        withData: kIsWeb,
       );
-      final ruta = resultado?.files.single.path;
-      if (ruta == null) return;
+      final archivo = resultado?.files.single;
+      if (archivo == null) return;
 
-      final importados =
-          await ref.read(backupServiceProvider).importarArchivo(ruta);
+      final servicio = ref.read(backupServiceProvider);
+      final int importados;
+      if (archivo.bytes != null) {
+        importados = await servicio.importarBytes(archivo.bytes!);
+      } else if (archivo.path != null) {
+        importados = await servicio.importarArchivo(archivo.path!);
+      } else {
+        return;
+      }
 
       ref.invalidate(vehiculosProvider);
       ref.invalidate(allPlanesMapProvider);

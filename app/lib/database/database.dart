@@ -1,10 +1,6 @@
-import 'dart:io';
-
 import 'package:drift/drift.dart';
-import 'package:drift/native.dart';
-import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 
+import 'connection.dart';
 import 'tables.dart';
 
 part 'database.g.dart';
@@ -25,8 +21,8 @@ part 'database.g.dart';
 class AppDatabase extends _$AppDatabase {
   /// [executor] permite inyectar una conexión distinta — en tests, una
   /// base en memoria (`NativeDatabase.memory()`). En producción se usa
-  /// el archivo local del dispositivo.
-  AppDatabase([QueryExecutor? executor]) : super(executor ?? _openConnection());
+  /// el almacenamiento local de la plataforma (SQLite nativo o Wasm en Web).
+  AppDatabase([QueryExecutor? executor]) : super(executor ?? openConnection());
 
   @override
   int get schemaVersion => 8;
@@ -72,21 +68,12 @@ class AppDatabase extends _$AppDatabase {
           }
         },
       );
-}
 
-LazyDatabase _openConnection() {
-  return LazyDatabase(() async {
-    final dbFolder = await getApplicationDocumentsDirectory();
-    final file = File(p.join(dbFolder.path, 'carmain.sqlite'));
-    return NativeDatabase.createInBackground(
-      file,
-      setup: (db) {
-        // Optimización para SQLite en móvil.
-        db.execute('PRAGMA journal_mode = WAL;');
-        db.execute('PRAGMA synchronous = NORMAL;');
-        db.execute('PRAGMA cache_size = -4000;');
-        db.execute('PRAGMA foreign_keys = ON;');
-      },
-    );
-  });
+  /// Vacía todas las tablas locales (usado al cerrar sesión en navegadores Web
+  /// para evitar dejar datos residuales en dispositivos compartidos).
+  Future<void> limpiarTodo() => transaction(() async {
+        for (final table in allTables) {
+          await delete(table).go();
+        }
+      });
 }

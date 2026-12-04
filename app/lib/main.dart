@@ -1,4 +1,5 @@
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -72,6 +73,7 @@ class _CarMainAppState extends ConsumerState<CarMainApp> {
   }
 
   Future<void> _arrancarNotificaciones() async {
+    if (kIsWeb) return;
     // Inicializar el plugin y pedir permisos (M-1). En tests no hay canales
     // de plataforma: el servicio lo atrapa en silencio.
     await ref.read(notificacionesServiceProvider).inicializar();

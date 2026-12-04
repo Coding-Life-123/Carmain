@@ -223,7 +223,11 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
 
-      SharedPreferences.setMockInitialValues({'carmain_auth_token': 'tok-1'});
+      SharedPreferences.setMockInitialValues({
+        'carmain_auth_token': 'tok-1',
+        'carmain_cuenta_cache':
+            '{"id":"cta-1","email":"moto@carmain.app","nombre":"Moto","plan":"basico","ciclo":"mensual","vehiculoIds":[],"entitlements":{"maxVehiculos":1,"maxSesionesActivas":1,"maxConsultasIaMes":8,"backupNube":true,"reportePdf":false,"alertasSwapCompletas":false,"selloTaller":false}}',
+      });
       final prefs = await SharedPreferences.getInstance();
       final db = AppDatabase(NativeDatabase.memory());
       addTearDown(db.close);

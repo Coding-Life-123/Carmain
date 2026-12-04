@@ -23,7 +23,8 @@ const (
 )
 
 type Handler struct {
-	Cache *Cache
+	Cache   *Cache
+	Cuentas *cuentas.Store
 	// FB bloquea temporalmente IPs con demasiados códigos/tokens inválidos
 	// consecutivos contra los endpoints públicos de sesión (anti-fuerza
 	// bruta S-21). Nil = sin bloqueo (tests que no lo necesitan).
@@ -90,6 +91,47 @@ var (
 		"": true, "manual": true, "automatica": true, "cvt": true, "dct": true, "automatedManual": true,
 	}
 )
+
+// verificarAccesoIA exige un plan con IA habilitada (Básico o superior).
+// Si el plan actual es Gratis (MaxConsultasIAMes <= 0), responde 403.
+func (h *Handler) verificarAccesoIA(c *gin.Context) (string, bool) {
+	cuentaAuth, ok := cuentas.DesdeContext(c)
+	if !ok {
+		return "", true
+	}
+	if cuentaAuth.Entitlements.MaxConsultasIAMes <= 0 {
+		c.JSON(http.StatusForbidden, gin.H{
+			"error": "La investigación con IA requiere CarMain Básico o superior.",
+			"code":  "IA_REQUIRES_PAID_PLAN",
+			"plan":  cuentaAuth.Plan,
+		})
+		return "", false
+	}
+	return cuentaAuth.ID, true
+}
+
+// verificarCupoIAMiss valida antes de invocar Gemini (cache miss) que la cuenta
+// conserve cupo mensual disponible. Responde 429 si se agotó.
+func (h *Handler) verificarCupoIAMiss(c *gin.Context, cuentaID string) bool {
+	if h.Cuentas == nil || cuentaID == "" {
+		return true
+	}
+	if _, maxMes, ok := h.Cuentas.PuedeConsultarIA(cuentaID); !ok {
+		c.JSON(http.StatusTooManyRequests, gin.H{
+			"error":             "Alcanzaste el límite mensual de consultas IA de tu plan.",
+			"code":              "IA_QUOTA_EXCEEDED",
+			"maxConsultasIaMes": maxMes,
+		})
+		return false
+	}
+	return true
+}
+
+func (h *Handler) registrarUsoIAMiss(cuentaID string) {
+	if h.Cuentas != nil && cuentaID != "" {
+		_ = h.Cuentas.RegistrarConsultaIA(cuentaID)
+	}
+}
 
 func (h *Handler) PlanHandler(c *gin.Context) {
 	tipoVehiculo := normalizarTipoVehiculo(c.Query("tipoVehiculo"))
@@ -188,6 +230,11 @@ func (h *Handler) PlanHandler(c *gin.Context) {
 		TransMarchas:  marchasPtr,
 	}
 
+	cuentaID, permitido := h.verificarAccesoIA(c)
+	if !permitido {
+		return
+	}
+
 	if plan := h.Cache.Get(config); plan != nil {
 		log.Printf("[audit] plan origin=cache swaps=%t sesiones_activas=%d", tieneSwaps, shared.Sesiones.ContarActivas())
 		c.JSON(http.StatusOK, shared.RespuestaPlan{
@@ -196,6 +243,10 @@ func (h *Handler) PlanHandler(c *gin.Context) {
 			TieneSwaps:     tieneSwaps,
 			RequiereReview: false,
 		})
+		return
+	}
+
+	if !h.verificarCupoIAMiss(c, cuentaID) {
 		return
 	}
 
@@ -227,6 +278,7 @@ func (h *Handler) PlanHandler(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "error generando plan de mantenimiento"})
 		return
 	}
+	h.registrarUsoIAMiss(cuentaID)
 
 	c.JSON(http.StatusOK, shared.RespuestaPlan{
 		Plan:           plan,
@@ -319,7 +371,7 @@ func (h *Handler) CrearSesionHandler(c *gin.Context) {
 	if err != nil {
 		if errors.Is(err, shared.ErrCupoSesionesExcedido) {
 			c.JSON(http.StatusForbidden, gin.H{
-				"error":              "Alcanzaste el límite de sesiones activas de tu plan Gratis. Pasa a CarMain Plus para compartir sin límites.",
+				"error":              "Alcanzaste el límite de sesiones activas de tu plan actual. Mejora tu plan para ampliar el cupo.",
 				"code":               "QUOTA_EXCEEDED",
 				"plan":               cuentaAuth.Plan,
 				"maxSesionesActivas": cuentaAuth.Entitlements.MaxSesionesActivas,

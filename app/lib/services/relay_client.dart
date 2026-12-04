@@ -1,80 +1,28 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
-import 'package:flutter/foundation.dart';
-
-/// Cliente del relay server (WebSocket).
-///
-/// Se conecta al backend Go por WebSocket para rutar mensajes entre
-/// el dispositivo del dueño y el del mecánico.
-///
-/// ⚠️ Trust model real (S-25 de la auditoría): los payloads viajan en
-/// claro (JSON/base64) protegidos SOLO por TLS del transporte — el
-/// servidor puede leerlos todo. NO hay cifrado extremo a extremo. Si se
-/// necesita E2EE real, implementarlo antes de enviar datos sensibles
-/// por este canal.
+/// Cliente legado del relay WebSocket (desactivado en servidor por defecto; la
+/// app usa el buzón store-and-forward por HTTPS). Se conserva el contrato de
+/// mensajes sin depender de `dart:io` para mantener compatibilidad con Web.
 class RelayClient {
-  WebSocket? _socket;
-  StreamSubscription? _subscription;
   bool _isConnected = false;
 
-  /// Stream de mensajes entrantes del relay.
   final _incomingController = StreamController<RelayMessage>.broadcast();
   Stream<RelayMessage> get incoming => _incomingController.stream;
 
   bool get isConnected => _isConnected;
 
-  /// Conecta al relay server con un código de sesión. [headers] viaja en
-  /// el handshake HTTP del upgrade — el X-Api-Key cuando el servidor
-  /// está expuesto a internet.
   Future<void> connect(String relayUrl, {Map<String, String>? headers}) async {
-    if (_isConnected) return;
-
-    try {
-      _socket = await WebSocket.connect(relayUrl, headers: headers);
-      _isConnected = true;
-
-      _subscription = _socket!.listen(
-        (data) {
-          if (data is String) {
-            try {
-              final json = jsonDecode(data) as Map<String, dynamic>;
-              _incomingController.add(RelayMessage.fromJson(json));
-            } catch (e) {
-              if (kDebugMode) debugPrint('Relay: error parseando mensaje: $e');
-            }
-          }
-        },
-        onError: (e) {
-          if (kDebugMode) debugPrint('Relay: error: $e');
-          _isConnected = false;
-        },
-        onDone: () {
-          _isConnected = false;
-          if (kDebugMode) debugPrint('Relay: conexión cerrada');
-        },
-      );
-    } catch (e) {
-      if (kDebugMode) debugPrint('Relay: no se pudo conectar: $e');
-      rethrow;
-    }
+    throw UnsupportedError(
+      'El relay WebSocket está deshabilitado; usa los endpoints HTTPS de sesión.',
+    );
   }
 
-  /// Envía un mensaje al relay (que lo rutea al otro dispositivo).
   void send(RelayMessage message) {
-    if (!_isConnected || _socket == null) {
-      throw StateError('Relay no conectado');
-    }
-    _socket!.add(jsonEncode(message.toJson()));
+    throw StateError('Relay no conectado');
   }
 
-  /// Desconecta del relay.
   Future<void> disconnect() async {
-    await _subscription?.cancel();
-    await _socket?.close();
-    _socket = null;
-    _subscription = null;
     _isConnected = false;
   }
 

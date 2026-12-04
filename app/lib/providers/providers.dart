@@ -51,7 +51,11 @@ class ServidorUrlNotifier extends Notifier<String> {
   @override
   String build() {
     final prefs = ref.watch(sharedPreferencesProvider);
-    return normalizar(prefs?.getString(_prefKey) ?? urlPorDefecto);
+    final porDefecto = kIsWeb &&
+            (Uri.base.scheme == 'http' || Uri.base.scheme == 'https')
+        ? Uri.base.origin
+        : urlPorDefecto;
+    return normalizar(prefs?.getString(_prefKey) ?? porDefecto);
   }
 
   /// Guarda la URL del backend y la persiste (si hay persistencia).
@@ -180,6 +184,18 @@ final conexionServidorProvider =
   }
 }, retry: (_, _) => null);
 
+bool _watchPuedeConsultarIa(Ref ref) {
+  if (ref.watch(sharedPreferencesProvider) == null) return true;
+  if (ref.watch(authTokenProvider) == null) return false;
+  return ref.watch(entitlementsActualesProvider).iaHabilitada;
+}
+
+bool _readPuedeConsultarIa(Ref ref) {
+  if (ref.read(sharedPreferencesProvider) == null) return true;
+  if (ref.read(authTokenProvider) == null) return false;
+  return ref.read(entitlementsActualesProvider).iaHabilitada;
+}
+
 /// Busca las motorizaciones de fábrica de una configuración de vehículo.
 ///
 /// La clave es "marca|modelo|anio|trim" — la pantalla de crear vehículo la
@@ -219,9 +235,9 @@ final motorizacionBusquedaProvider = FutureProvider.autoDispose
   }
   if (marca.isEmpty || modelo.isEmpty || anio == null) return null;
 
-  // En runtime con cuenta requerida en endpoints IA, evita ruido 401 si no hay sesión.
-  if (ref.watch(sharedPreferencesProvider) != null &&
-      ref.watch(authTokenProvider) == null) {
+  // En runtime requiere sesión y plan con IA (Básico o superior); evita llamadas
+  // a Gemini desde el plan Gratis o sin cuenta.
+  if (!_watchPuedeConsultarIa(ref)) {
     return null;
   }
 
@@ -614,7 +630,7 @@ final crearVehiculoProvider =
     if (!yaExiste && existentes.length >= ent.maxVehiculos!) {
       throw QuotaExceededException(
         mensaje:
-            'Alcanzaste el límite de ${ent.maxVehiculos} vehículo(s) del plan ${planActual.label}. Pasa a CarMain Plus para vehículos ilimitados.',
+            'Alcanzaste el límite de ${ent.maxVehiculos} vehículo(s) del plan ${planActual.label}. Mejora tu plan para ampliar el cupo.',
         recurso: 'vehiculos',
         planActual: planActual,
         maxPermitido: ent.maxVehiculos,
@@ -643,19 +659,17 @@ final crearVehiculoProvider =
   await repo.saveVehiculo(vehiculo);
 
   // 2. Solicitar el plan al backend (biblioteca central + IA).
-  // Si el probe ya determinó que no hay conexión o el usuario opera sin cuenta,
-  // saltamos directamente al plan local (fast-path).
-  final requiereLogin = ref.read(sharedPreferencesProvider) != null &&
-      ref.read(authTokenProvider) == null;
+  // Si el probe ya determinó que no hay conexión, no hay cuenta o el plan
+  // actual es Gratis (sin IA), saltamos directo al plan base local.
   PlanMantenimiento? plan;
-  if (!servidorDesconectado && !requiereLogin) {
+  if (!servidorDesconectado && _readPuedeConsultarIa(ref)) {
     try {
       plan = await api.solicitarPlan(vehiculo);
     } catch (e) {
       debugPrint('[crearVehiculoProvider] Backend no disponible ($e). Generando plan base local.');
     }
   } else {
-    debugPrint('[crearVehiculoProvider] Modo offline/sin cuenta. Usando plan base local directamente.');
+    debugPrint('[crearVehiculoProvider] Modo offline/Gratis. Usando plan base local directamente.');
   }
 
   // 3. Fallback: Si el backend no está disponible o no respondió, usar plan base local.
@@ -731,9 +745,7 @@ final actualizarVehiculoProvider =
     PlanMantenimiento? plan;
     final conexion = ref.read(conexionServidorProvider);
     final servidorDesconectado = conexion.asData?.value == false;
-    final requiereLogin = ref.read(sharedPreferencesProvider) != null &&
-        ref.read(authTokenProvider) == null;
-    if (!servidorDesconectado && !requiereLogin) {
+    if (!servidorDesconectado && _readPuedeConsultarIa(ref)) {
       try {
         plan = await api.solicitarPlan(vehiculo);
       } catch (e) {
@@ -742,7 +754,7 @@ final actualizarVehiculoProvider =
       }
     } else {
       debugPrint(
-          '[actualizarVehiculoProvider] Modo offline/sin cuenta. Usando plan base local directamente.');
+          '[actualizarVehiculoProvider] Modo offline/Gratis. Usando plan base local directamente.');
     }
     plan ??= _generarPlanBaseLocal(vehiculo);
 
@@ -823,8 +835,7 @@ final infoCodigoMotorProvider =
     FutureProvider.autoDispose.family<OpcionMotor?, String>(
         (ref, codigo) async {
   if (codigo.length < 2) return null;
-  if (ref.watch(sharedPreferencesProvider) != null &&
-      ref.watch(authTokenProvider) == null) {
+  if (!_watchPuedeConsultarIa(ref)) {
     return null;
   }
   final api = ref.watch(apiClientProvider);
@@ -842,8 +853,7 @@ final infoCodigoTransmisionProvider =
     FutureProvider.autoDispose.family<OpcionTransmision?, String>(
         (ref, codigo) async {
   if (codigo.length < 2) return null;
-  if (ref.watch(sharedPreferencesProvider) != null &&
-      ref.watch(authTokenProvider) == null) {
+  if (!_watchPuedeConsultarIa(ref)) {
     return null;
   }
   final api = ref.watch(apiClientProvider);

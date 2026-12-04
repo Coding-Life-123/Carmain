@@ -178,6 +178,7 @@ class CuentaActualNotifier extends Notifier<CuentaUsuario?> {
   }
 
   /// Cierra la sesión actual en servidor (si es alcanzable) y limpia credenciales locales.
+  /// En Web vacía también la DB local (IndexedDB) para evitar dejar datos en equipos compartidos.
   Future<void> cerrarSesion() async {
     final token = ref.read(authTokenProvider);
     if (token != null) {
@@ -187,6 +188,54 @@ class CuentaActualNotifier extends Notifier<CuentaUsuario?> {
     }
     await ref.read(authTokenProvider.notifier).setToken(null);
     await _persistir(null);
+    if (kIsWeb) {
+      try {
+        await ref.read(databaseProvider).limpiarTodo();
+        ref.invalidate(vehiculosProvider);
+        ref.invalidate(allPlanesMapProvider);
+      } catch (e) {
+        debugPrint('[cuenta] error limpiando DB local en Web: $e');
+      }
+    }
+  }
+}
+
+/// Catálogo remoto de planes, precios y topes vigentes (`GET /api/planes`).
+/// Se persiste en `SharedPreferences` para operar offline y se refresca desde
+/// el servidor al abrir el garaje o la pantalla de planes.
+final catalogoPlanesProvider =
+    NotifierProvider<CatalogoPlanesNotifier, CatalogoRemotoPlanes>(
+        CatalogoPlanesNotifier.new);
+
+class CatalogoPlanesNotifier extends Notifier<CatalogoRemotoPlanes> {
+  static const prefKey = 'carmain_catalogo_planes';
+
+  @override
+  CatalogoRemotoPlanes build() {
+    final raw = ref.watch(sharedPreferencesProvider)?.getString(prefKey);
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        return CatalogoRemotoPlanes.fromJson(
+          jsonDecode(raw) as Map<String, dynamic>,
+        );
+      } catch (_) {}
+    }
+    return CatalogoRemotoPlanes.porDefecto();
+  }
+
+  /// Sincroniza precios y límites vigentes desde el servidor en silencio.
+  Future<void> refrescar() async {
+    try {
+      final remoto = await ref.read(apiClientProvider).obtenerCatalogoPlanes();
+      if (remoto == null) return;
+      state = remoto;
+      final prefs = ref.read(sharedPreferencesProvider);
+      if (prefs != null) {
+        await prefs.setString(prefKey, jsonEncode(remoto.toJson()));
+      }
+    } catch (e) {
+      debugPrint('[planes] no se pudo actualizar catálogo remoto: $e');
+    }
   }
 }
 
@@ -195,11 +244,15 @@ final planEfectivoProvider = Provider<TipoPlanSuscripcion>((ref) {
   return ref.watch(cuentaActualProvider)?.plan ?? TipoPlanSuscripcion.gratis;
 });
 
-/// Capacidades y topes efectivos según el plan vigente.
+/// Capacidades y topes efectivos según el plan vigente (siempre prioriza
+/// los valores enviados por el servidor).
 final entitlementsActualesProvider = Provider<EntitlementsPlan>((ref) {
   final cuenta = ref.watch(cuentaActualProvider);
   if (cuenta != null) return cuenta.entitlements;
-  return EntitlementsPlan.porPlan(TipoPlanSuscripcion.gratis);
+  return ref
+      .watch(catalogoPlanesProvider)
+      .oferta(TipoPlanSuscripcion.gratis)
+      .entitlements;
 });
 
 /// Cupo actual de vehículos comparando garaje local + cuenta en nube.

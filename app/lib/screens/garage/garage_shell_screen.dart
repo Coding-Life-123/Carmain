@@ -50,6 +50,7 @@ class _GarageShellScreenState extends ConsumerState<GarageShellScreen>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         ref.read(cuentaActualProvider.notifier).refrescar();
+        ref.read(catalogoPlanesProvider.notifier).refrescar();
       }
     });
   }

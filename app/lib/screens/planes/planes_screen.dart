@@ -39,102 +39,112 @@ Future<void> mostrarPaywallLimiteVehiculo(
           borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
         ),
         padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Center(
-              child: Container(
-                width: 38,
-                height: 4,
-                margin: const EdgeInsets.only(bottom: 16),
-                decoration: BoxDecoration(
-                  color: cm.textTertiary.withValues(alpha: 0.4),
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-            Row(
+        child: Consumer(
+          builder: (_, ref, _) {
+            final plusOferta =
+                ref.watch(catalogoPlanesProvider).oferta(TipoPlanSuscripcion.plus);
+            final maxPlus = plusOferta.entitlements.maxVehiculos;
+            final textoCupoPlus = maxPlus != null
+                ? 'Pasa a CarMain Plus para guardar hasta $maxPlus vehículos.'
+                : 'Pasa a CarMain Plus para ampliar tu garaje.';
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Container(
-                  width: 44,
-                  height: 44,
-                  decoration: BoxDecoration(
-                    color: cm.accentTint,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Icon(
-                    CupertinoIcons.car_detailed,
-                    color: cm.accent,
-                    size: 22,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Límite del Plan Gratis ($maximo/$maximo)',
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'Pasa a CarMain Plus para guardar vehículos ilimitados.',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: cm.textSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 18),
-            FilledButton(
-              onPressed: () {
-                Navigator.pop(sheetCtx);
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => const PlanesScreen(
-                      mensajeMotivoLimite:
-                          'Alcanzaste el tope de 1 vehículo del plan Gratis.',
+                Center(
+                  child: Container(
+                    width: 38,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 16),
+                    decoration: BoxDecoration(
+                      color: cm.textTertiary.withValues(alpha: 0.4),
+                      borderRadius: BorderRadius.circular(2),
                     ),
                   ),
-                );
-              },
-              style: FilledButton.styleFrom(
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
                 ),
-              ),
-              child: Text(
-                'Ver CarMain Plus (${formatearCop(CatalogoPlanes.precioPlusMensualCop)}/mes)',
-                style: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
-                ).tabular,
-              ),
-            ),
-            const SizedBox(height: 10),
-            OutlinedButton(
-              onPressed: () async {
-                Navigator.pop(sheetCtx);
-                await CuentaAuthSheet.mostrar(context);
-              },
-              style: OutlinedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(vertical: 13),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
+                Row(
+                  children: [
+                    Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: cm.accentTint,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Icon(
+                        CupertinoIcons.car_detailed,
+                        color: cm.accent,
+                        size: 22,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Límite de tu plan ($maximo/$maximo)',
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            textoCupoPlus,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: cm.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-              child: const Text('Ya tengo cuenta Plus · Iniciar sesión'),
-            ),
-          ],
+                const SizedBox(height: 18),
+                FilledButton(
+                  onPressed: () {
+                    Navigator.pop(sheetCtx);
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => PlanesScreen(
+                          mensajeMotivoLimite:
+                              'Alcanzaste el tope de $maximo vehículo(s) de tu plan actual.',
+                        ),
+                      ),
+                    );
+                  },
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  child: Text(
+                    'Ver CarMain Plus (${formatearCop(plusOferta.mensualCop)}/mes)',
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                    ).tabular,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                OutlinedButton(
+                  onPressed: () async {
+                    Navigator.pop(sheetCtx);
+                    await CuentaAuthSheet.mostrar(context);
+                  },
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 13),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  child: const Text('Ya tengo cuenta Plus · Iniciar sesión'),
+                ),
+              ],
+            );
+          },
         ),
       );
     },
@@ -159,10 +169,11 @@ class _PlanesScreenState extends ConsumerState<PlanesScreen> {
 
   /// Builds de tienda (Android/iOS): las suscripciones digitales se cobran
   /// con la pasarela de la tienda (política de Google/Apple) — el flujo
-  /// Mercado Pago queda solo para canales fuera de tienda.
+  /// Mercado Pago queda para Web (incluyendo Safari en iOS) y otros canales.
   static bool get _esBuildDeTienda =>
-      defaultTargetPlatform == TargetPlatform.android ||
-      defaultTargetPlatform == TargetPlatform.iOS;
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
 
   ComprasTiendaService? _compras;
   final Map<String, ProductDetails> _productos = {};
@@ -170,6 +181,11 @@ class _PlanesScreenState extends ConsumerState<PlanesScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        ref.read(catalogoPlanesProvider.notifier).refrescar();
+      }
+    });
     if (_esBuildDeTienda) {
       _compras = ComprasTiendaService(onVerificar: _verificarCompraServidor);
       _compras!.resultados.listen(_onResultadoCompra);
@@ -183,13 +199,15 @@ class _PlanesScreenState extends ConsumerState<PlanesScreen> {
     super.dispose();
   }
 
-  /// Carga los 4 productos de tienda para mostrar el precio localizado
+  /// Carga los 6 productos de tienda para mostrar el precio localizado
   /// (la tienda decide moneda y monto según el país del usuario).
   Future<void> _cargarProductos() async {
     final compras = _compras;
     if (compras == null) return;
     if (!await compras.disponible()) return;
     for (final id in [
+      'carmain.basico.mensual',
+      'carmain.basico.anual',
       'carmain.plus.mensual',
       'carmain.plus.anual',
       'carmain.taller.mensual',
@@ -296,7 +314,12 @@ class _PlanesScreenState extends ConsumerState<PlanesScreen> {
 
   /// ID de producto de tienda para un plan+ciclo (idéntico en Play y ASC).
   String _productoIdDe(TipoPlanSuscripcion plan, CicloFacturacion ciclo) {
-    final sufijo = plan == TipoPlanSuscripcion.plus ? 'plus' : 'taller';
+    final sufijo = switch (plan) {
+      TipoPlanSuscripcion.basico => 'basico',
+      TipoPlanSuscripcion.plus => 'plus',
+      TipoPlanSuscripcion.tallerPro => 'taller',
+      TipoPlanSuscripcion.gratis => 'basico',
+    };
     return 'carmain.$sufijo.'
         '${ciclo == CicloFacturacion.anual ? 'anual' : 'mensual'}';
   }
@@ -518,6 +541,11 @@ class _PlanesScreenState extends ConsumerState<PlanesScreen> {
     final isDark = theme.brightness == Brightness.dark;
     final cuenta = ref.watch(cuentaActualProvider);
     final cupo = ref.watch(cupoVehiculosProvider);
+    final catalogo = ref.watch(catalogoPlanesProvider);
+    final ofertaGratis = catalogo.oferta(TipoPlanSuscripcion.gratis);
+    final ofertaBasico = catalogo.oferta(TipoPlanSuscripcion.basico);
+    final ofertaPlus = catalogo.oferta(TipoPlanSuscripcion.plus);
+    final ofertaTaller = catalogo.oferta(TipoPlanSuscripcion.tallerPro);
 
     return Scaffold(
       backgroundColor: cm.background,
@@ -570,8 +598,8 @@ class _PlanesScreenState extends ConsumerState<PlanesScreen> {
                         borderRadius: BorderRadius.circular(10),
                       ),
                       child: Icon(
-                        cuenta?.plan == TipoPlanSuscripcion.plus ||
-                                cuenta?.plan == TipoPlanSuscripcion.tallerPro
+                        cuenta?.plan != null &&
+                                cuenta!.plan != TipoPlanSuscripcion.gratis
                             ? CupertinoIcons.star_fill
                             : CupertinoIcons.person_crop_circle,
                         color: cm.accent,
@@ -597,7 +625,7 @@ class _PlanesScreenState extends ConsumerState<PlanesScreen> {
                           Text(
                             cuenta != null
                                 ? cuenta.email
-                                : 'Inicia sesión para probar cuentas Gratis o Plus',
+                                : 'Inicia sesión para gestionar tu plan',
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: cm.textSecondary,
                             ),
@@ -642,7 +670,7 @@ class _PlanesScreenState extends ConsumerState<PlanesScreen> {
                       child: Text(
                         cupo.maximo != null
                             ? 'Vehículos usados: ${cupo.usados} de ${cupo.maximo}'
-                            : 'Vehículos usados: ${cupo.usados} (Ilimitados)',
+                            : 'Vehículos usados: ${cupo.usados}',
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: cm.textPrimary,
                           fontWeight: FontWeight.w600,
@@ -765,24 +793,24 @@ class _PlanesScreenState extends ConsumerState<PlanesScreen> {
 
           if (_audiencia == _SegmentoAudiencia.duenos) ...[
             _TarjetaPlanDestacada(
-              titulo: 'CarMain Plus',
+              titulo: ofertaPlus.nombre,
               badge: cupo.plan == TipoPlanSuscripcion.plus
                   ? 'Plan activo'
                   : 'Recomendado',
               esActivo: cupo.plan == TipoPlanSuscripcion.plus,
               precioTexto: _ciclo == CicloFacturacion.anual
-                  ? '${formatearCop(CatalogoPlanes.precioPlusAnualCop)} / año'
-                  : '${formatearCop(CatalogoPlanes.precioPlusMensualCop)} / mes',
+                  ? '${formatearCop(ofertaPlus.anualCop)} / año'
+                  : '${formatearCop(ofertaPlus.mensualCop)} / mes',
               subprecioTexto: _ciclo == CicloFacturacion.anual
-                  ? 'Equivale a ${formatearCop(CatalogoPlanes.equivalentePlusMensualAnualCop)} / mes'
+                  ? 'Equivale a ${formatearCop(ofertaPlus.equivalenteMensualAnualCop)} / mes'
                   : 'Facturación mensual en COP',
-              beneficios: const [
-                'Vehículos ilimitados en tu garaje',
+              beneficios: [
+                'Hasta ${ofertaPlus.entitlements.maxVehiculos ?? 10} vehículos activos en tu garaje',
+                'Plan IA personalizado y búsqueda de motores (${ofertaPlus.entitlements.maxConsultasIaMes}/mes)',
                 'Backup y sincronización automática en la nube',
-                'Respaldo de fotos y facturas de taller',
                 'Pasaporte Digital exportable en PDF con QR',
                 'Alertas completas de ingeniería Swap y recomendaciones',
-                'Sesiones activas ilimitadas en Web del Mecánico',
+                'Hasta ${ofertaPlus.entitlements.maxSesionesActivas ?? 10} sesiones activas en Web del Mecánico',
               ],
               textoBoton: cupo.plan == TipoPlanSuscripcion.plus
                   ? 'Ya tienes CarMain Plus'
@@ -795,6 +823,35 @@ class _PlanesScreenState extends ConsumerState<PlanesScreen> {
                   : () => _activarPlan(TipoPlanSuscripcion.plus),
             ),
             const SizedBox(height: 14),
+            _TarjetaPlanDestacada(
+              titulo: ofertaBasico.nombre,
+              badge: cupo.plan == TipoPlanSuscripcion.basico
+                  ? 'Plan activo'
+                  : 'Esencial IA',
+              esActivo: cupo.plan == TipoPlanSuscripcion.basico,
+              precioTexto: _ciclo == CicloFacturacion.anual
+                  ? '${formatearCop(ofertaBasico.anualCop)} / año'
+                  : '${formatearCop(ofertaBasico.mensualCop)} / mes',
+              subprecioTexto: _ciclo == CicloFacturacion.anual
+                  ? 'Equivale a ${formatearCop(ofertaBasico.equivalenteMensualAnualCop)} / mes'
+                  : 'Facturación mensual en COP',
+              beneficios: [
+                '${ofertaBasico.entitlements.maxVehiculos ?? 1} vehículo activo en tu garaje',
+                'Plan IA personalizado y búsqueda de motores (${ofertaBasico.entitlements.maxConsultasIaMes}/mes)',
+                'Backup en la nube de tu historial y plan',
+                'Web del Mecánico (${ofertaBasico.entitlements.maxSesionesActivas ?? 1} sesión activa a la vez)',
+              ],
+              textoBoton: cupo.plan == TipoPlanSuscripcion.basico
+                  ? 'Ya tienes CarMain Básico'
+                  : _esBuildDeTienda
+                      ? 'Suscribirme'
+                      : 'Suscribirme con Mercado Pago',
+              cargando: _procesandoPago,
+              onPressed: cupo.plan == TipoPlanSuscripcion.basico
+                  ? null
+                  : () => _activarPlan(TipoPlanSuscripcion.basico),
+            ),
+            const SizedBox(height: 14),
             IosGroupedCard(
               padding: const EdgeInsets.all(18),
               child: Column(
@@ -804,7 +861,7 @@ class _PlanesScreenState extends ConsumerState<PlanesScreen> {
                     children: [
                       Expanded(
                         child: Text(
-                          'Plan Gratis',
+                          'Plan ${ofertaGratis.nombre}',
                           style: theme.textTheme.titleMedium?.copyWith(
                             fontWeight: FontWeight.w700,
                           ),
@@ -820,7 +877,7 @@ class _PlanesScreenState extends ConsumerState<PlanesScreen> {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'Todo lo esencial para cuidar 1 vehículo sin costo.',
+                    'Gestión local de ${ofertaGratis.entitlements.maxVehiculos ?? 1} vehículo con plan base, sin IA ni nube.',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: cm.textSecondary,
                     ),
@@ -828,34 +885,38 @@ class _PlanesScreenState extends ConsumerState<PlanesScreen> {
                   const SizedBox(height: 12),
                   const IosHairlineDivider(),
                   const SizedBox(height: 12),
-                  const _BeneficioRow(texto: '1 vehículo activo'),
+                  _BeneficioRow(
+                      texto:
+                          '${ofertaGratis.entitlements.maxVehiculos ?? 1} vehículo activo'),
                   const _BeneficioRow(
-                      texto: 'Plan IA personalizado y recordatorios'),
+                      texto: 'Plan base local y recordatorios (sin IA)'),
+                  _BeneficioRow(
+                      texto:
+                          'Web del Mecánico (${ofertaGratis.entitlements.maxSesionesActivas ?? 1} sesión activa a la vez)'),
                   const _BeneficioRow(
-                      texto: 'Web del Mecánico (1 sesión activa a la vez)'),
-                  const _BeneficioRow(
-                      texto: 'Alertas críticas de seguridad siempre incluidas'),
+                      texto: 'Backup local manual (.json) en tu dispositivo'),
                 ],
               ),
             ),
           ] else ...[
             _TarjetaPlanDestacada(
-              titulo: 'Taller Pro',
+              titulo: ofertaTaller.nombre,
               badge: cupo.plan == TipoPlanSuscripcion.tallerPro
                   ? 'Plan activo'
                   : 'Para Talleres',
               esActivo: cupo.plan == TipoPlanSuscripcion.tallerPro,
               precioTexto: _ciclo == CicloFacturacion.anual
-                  ? '${formatearCop(CatalogoPlanes.precioTallerAnualCop)} / año'
-                  : '${formatearCop(CatalogoPlanes.precioTallerMensualCop)} / mes',
+                  ? '${formatearCop(ofertaTaller.anualCop)} / año'
+                  : '${formatearCop(ofertaTaller.mensualCop)} / mes',
               subprecioTexto: _ciclo == CicloFacturacion.anual
-                  ? 'Equivale a ${formatearCop(CatalogoPlanes.equivalenteTallerMensualAnualCop)} / mes'
+                  ? 'Equivale a ${formatearCop(ofertaTaller.equivalenteMensualAnualCop)} / mes'
                   : 'Ideal para talleres independientes y centros de servicio',
-              beneficios: const [
+              beneficios: [
+                'Hasta ${ofertaTaller.entitlements.maxVehiculos ?? 50} vehículos activos y ${ofertaTaller.entitlements.maxSesionesActivas ?? 50} sesiones simultáneas',
                 'Sello verificado con nombre y logo en Pasaporte Digital',
+                'Investigación IA prioritaria (${ofertaTaller.entitlements.maxConsultasIaMes} consultas/mes)',
                 'Panel de clientes e historial de órdenes enviadas',
                 'Plantillas rápidas de servicios frecuentes',
-                'Múltiples mecánicos bajo una misma cuenta',
                 'Historial y adjuntos de servicio respaldados',
               ],
               textoBoton: cupo.plan == TipoPlanSuscripcion.tallerPro

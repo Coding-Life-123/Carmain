@@ -1,6 +1,7 @@
 /// Tipos de plan de suscripción en CarMain.
 enum TipoPlanSuscripcion {
   gratis('gratis', 'Gratis'),
+  basico('basico', 'CarMain Básico'),
   plus('plus', 'CarMain Plus'),
   tallerPro('taller_pro', 'Taller Pro');
 
@@ -11,6 +12,7 @@ enum TipoPlanSuscripcion {
 
   static TipoPlanSuscripcion fromApi(String? value) {
     return switch (value) {
+      'basico' => TipoPlanSuscripcion.basico,
       'plus' => TipoPlanSuscripcion.plus,
       'taller_pro' => TipoPlanSuscripcion.tallerPro,
       _ => TipoPlanSuscripcion.gratis,
@@ -35,11 +37,12 @@ enum CicloFacturacion {
 
 /// Permisos y topes efectivos de una cuenta o modo local.
 ///
-/// Un valor `null` en [maxVehiculos] o [maxSesionesActivas] significa ilimitado.
+/// En [maxConsultasIaMes], `0` indica que la IA está deshabilitada (plan Gratis).
 class EntitlementsPlan {
   const EntitlementsPlan({
     required this.maxVehiculos,
     required this.maxSesionesActivas,
+    this.maxConsultasIaMes = 0,
     required this.backupNube,
     required this.reportePdf,
     required this.alertasSwapCompletas,
@@ -48,24 +51,38 @@ class EntitlementsPlan {
 
   final int? maxVehiculos;
   final int? maxSesionesActivas;
+  final int maxConsultasIaMes;
   final bool backupNube;
   final bool reportePdf;
   final bool alertasSwapCompletas;
   final bool selloTaller;
 
+  bool get iaHabilitada => maxConsultasIaMes > 0;
+
   factory EntitlementsPlan.porPlan(TipoPlanSuscripcion plan) {
     return switch (plan) {
+      TipoPlanSuscripcion.basico => const EntitlementsPlan(
+          maxVehiculos: 1,
+          maxSesionesActivas: 1,
+          maxConsultasIaMes: 8,
+          backupNube: true,
+          reportePdf: false,
+          alertasSwapCompletas: false,
+          selloTaller: false,
+        ),
       TipoPlanSuscripcion.plus => const EntitlementsPlan(
-          maxVehiculos: null,
-          maxSesionesActivas: null,
+          maxVehiculos: 10,
+          maxSesionesActivas: 10,
+          maxConsultasIaMes: 30,
           backupNube: true,
           reportePdf: true,
           alertasSwapCompletas: true,
           selloTaller: false,
         ),
       TipoPlanSuscripcion.tallerPro => const EntitlementsPlan(
-          maxVehiculos: null,
-          maxSesionesActivas: null,
+          maxVehiculos: 50,
+          maxSesionesActivas: 50,
+          maxConsultasIaMes: 150,
           backupNube: true,
           reportePdf: true,
           alertasSwapCompletas: true,
@@ -74,6 +91,7 @@ class EntitlementsPlan {
       TipoPlanSuscripcion.gratis => const EntitlementsPlan(
           maxVehiculos: 1,
           maxSesionesActivas: 1,
+          maxConsultasIaMes: 0,
           backupNube: false,
           reportePdf: false,
           alertasSwapCompletas: false,
@@ -85,9 +103,11 @@ class EntitlementsPlan {
   factory EntitlementsPlan.fromJson(Map<String, dynamic> json) {
     final maxV = json['maxVehiculos'] as int?;
     final maxS = json['maxSesionesActivas'] as int?;
+    final maxIa = json['maxConsultasIaMes'] as int?;
     return EntitlementsPlan(
       maxVehiculos: (maxV == null || maxV <= 0) ? null : maxV,
       maxSesionesActivas: (maxS == null || maxS <= 0) ? null : maxS,
+      maxConsultasIaMes: (maxIa == null || maxIa < 0) ? 0 : maxIa,
       backupNube: json['backupNube'] == true,
       reportePdf: json['reportePdf'] == true,
       alertasSwapCompletas: json['alertasSwapCompletas'] == true,
@@ -98,6 +118,7 @@ class EntitlementsPlan {
   Map<String, dynamic> toJson() => {
         'maxVehiculos': maxVehiculos ?? 0,
         'maxSesionesActivas': maxSesionesActivas ?? 0,
+        'maxConsultasIaMes': maxConsultasIaMes,
         'backupNube': backupNube,
         'reportePdf': reportePdf,
         'alertasSwapCompletas': alertasSwapCompletas,
@@ -217,8 +238,12 @@ class CupoVehiculos {
   bool get puedeAgregar => maximo == null || usados < maximo!;
 }
 
-/// Precios oficiales en COP definidos en el modelo económico de CarMain.
+/// Precios de respaldo offline en COP; en runtime se actualizan desde `/api/planes`.
 class CatalogoPlanes {
+  static const int precioBasicoMensualCop = 5900;
+  static const int precioBasicoAnualCop = 49900;
+  static const int equivalenteBasicoMensualAnualCop = 4158;
+
   static const int precioPlusMensualCop = 14900;
   static const int precioPlusAnualCop = 119000;
   static const int equivalentePlusMensualAnualCop = 9917;
@@ -226,6 +251,122 @@ class CatalogoPlanes {
   static const int precioTallerMensualCop = 59900;
   static const int precioTallerAnualCop = 549000;
   static const int equivalenteTallerMensualAnualCop = 45750;
+}
+
+/// Oferta de un plan individual publicada por `GET /api/planes`.
+class OfertaPlanRemota {
+  const OfertaPlanRemota({
+    required this.plan,
+    required this.nombre,
+    required this.mensualCop,
+    required this.anualCop,
+    required this.equivalenteMensualAnualCop,
+    required this.entitlements,
+  });
+
+  final TipoPlanSuscripcion plan;
+  final String nombre;
+  final int mensualCop;
+  final int anualCop;
+  final int equivalenteMensualAnualCop;
+  final EntitlementsPlan entitlements;
+
+  factory OfertaPlanRemota.fromJson(Map<String, dynamic> json) {
+    final plan = TipoPlanSuscripcion.fromApi(json['plan'] as String?);
+    final entJson = json['entitlements'];
+    return OfertaPlanRemota(
+      plan: plan,
+      nombre: (json['nombre'] as String?) ?? plan.label,
+      mensualCop: (json['mensualCop'] as num?)?.round() ?? 0,
+      anualCop: (json['anualCop'] as num?)?.round() ?? 0,
+      equivalenteMensualAnualCop:
+          (json['equivalenteMensualAnualCop'] as num?)?.round() ?? 0,
+      entitlements: entJson is Map<String, dynamic>
+          ? EntitlementsPlan.fromJson(entJson)
+          : EntitlementsPlan.porPlan(plan),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'plan': plan.apiValue,
+        'nombre': nombre,
+        'mensualCop': mensualCop,
+        'anualCop': anualCop,
+        'equivalenteMensualAnualCop': equivalenteMensualAnualCop,
+        'entitlements': entitlements.toJson(),
+      };
+}
+
+/// Catálogo remoto completo de planes, precios y límites (con fallback offline).
+class CatalogoRemotoPlanes {
+  const CatalogoRemotoPlanes(this.planes);
+
+  final Map<TipoPlanSuscripcion, OfertaPlanRemota> planes;
+
+  factory CatalogoRemotoPlanes.porDefecto() {
+    return CatalogoRemotoPlanes({
+      TipoPlanSuscripcion.gratis: OfertaPlanRemota(
+        plan: TipoPlanSuscripcion.gratis,
+        nombre: TipoPlanSuscripcion.gratis.label,
+        mensualCop: 0,
+        anualCop: 0,
+        equivalenteMensualAnualCop: 0,
+        entitlements: EntitlementsPlan.porPlan(TipoPlanSuscripcion.gratis),
+      ),
+      TipoPlanSuscripcion.basico: OfertaPlanRemota(
+        plan: TipoPlanSuscripcion.basico,
+        nombre: TipoPlanSuscripcion.basico.label,
+        mensualCop: CatalogoPlanes.precioBasicoMensualCop,
+        anualCop: CatalogoPlanes.precioBasicoAnualCop,
+        equivalenteMensualAnualCop:
+            CatalogoPlanes.equivalenteBasicoMensualAnualCop,
+        entitlements: EntitlementsPlan.porPlan(TipoPlanSuscripcion.basico),
+      ),
+      TipoPlanSuscripcion.plus: OfertaPlanRemota(
+        plan: TipoPlanSuscripcion.plus,
+        nombre: TipoPlanSuscripcion.plus.label,
+        mensualCop: CatalogoPlanes.precioPlusMensualCop,
+        anualCop: CatalogoPlanes.precioPlusAnualCop,
+        equivalenteMensualAnualCop:
+            CatalogoPlanes.equivalentePlusMensualAnualCop,
+        entitlements: EntitlementsPlan.porPlan(TipoPlanSuscripcion.plus),
+      ),
+      TipoPlanSuscripcion.tallerPro: OfertaPlanRemota(
+        plan: TipoPlanSuscripcion.tallerPro,
+        nombre: TipoPlanSuscripcion.tallerPro.label,
+        mensualCop: CatalogoPlanes.precioTallerMensualCop,
+        anualCop: CatalogoPlanes.precioTallerAnualCop,
+        equivalenteMensualAnualCop:
+            CatalogoPlanes.equivalenteTallerMensualAnualCop,
+        entitlements: EntitlementsPlan.porPlan(TipoPlanSuscripcion.tallerPro),
+      ),
+    });
+  }
+
+  factory CatalogoRemotoPlanes.fromJson(Map<String, dynamic> json) {
+    final base = Map<TipoPlanSuscripcion, OfertaPlanRemota>.from(
+      CatalogoRemotoPlanes.porDefecto().planes,
+    );
+    final raw = json['planes'];
+    if (raw is List) {
+      for (final item in raw) {
+        if (item is Map) {
+          final oferta =
+              OfertaPlanRemota.fromJson(Map<String, dynamic>.from(item));
+          base[oferta.plan] = oferta;
+        }
+      }
+    }
+    return CatalogoRemotoPlanes(base);
+  }
+
+  Map<String, dynamic> toJson() => {
+        'planes': planes.values.map((o) => o.toJson()).toList(),
+      };
+
+  OfertaPlanRemota oferta(TipoPlanSuscripcion plan) {
+    return planes[plan] ?? CatalogoRemotoPlanes.porDefecto().planes[plan]!;
+  }
 }
 
 /// Error de negocio cuando una operación supera el tope del plan actual.

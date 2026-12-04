@@ -19,6 +19,7 @@ import (
 
 const (
 	PlanGratis    = "gratis"
+	PlanBasico    = "basico"
 	PlanPlus      = "plus"
 	PlanTallerPro = "taller_pro"
 
@@ -50,10 +51,11 @@ var (
 var emailRegex = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]+$`)
 
 // Entitlements define los topes y capacidades efectivas según el plan.
-// 0 en MaxVehiculos o MaxSesionesActivas significa ilimitado.
+// 0 en MaxConsultasIAMes significa IA deshabilitada (plan Gratis).
 type Entitlements struct {
 	MaxVehiculos         int  `json:"maxVehiculos"`
 	MaxSesionesActivas   int  `json:"maxSesionesActivas"`
+	MaxConsultasIAMes    int  `json:"maxConsultasIaMes"`
 	BackupNube           bool `json:"backupNube"`
 	ReportePDF           bool `json:"reportePdf"`
 	AlertasSwapCompletas bool `json:"alertasSwapCompletas"`
@@ -63,10 +65,21 @@ type Entitlements struct {
 // EntitlementsDePlan devuelve los permisos y topes vigentes para un plan dado.
 func EntitlementsDePlan(plan string) Entitlements {
 	switch plan {
+	case PlanBasico:
+		return Entitlements{
+			MaxVehiculos:         1,
+			MaxSesionesActivas:   1,
+			MaxConsultasIAMes:    8,
+			BackupNube:           true,
+			ReportePDF:           false,
+			AlertasSwapCompletas: false,
+			SelloTaller:          false,
+		}
 	case PlanPlus:
 		return Entitlements{
-			MaxVehiculos:         0,
-			MaxSesionesActivas:   0,
+			MaxVehiculos:         10,
+			MaxSesionesActivas:   10,
+			MaxConsultasIAMes:    30,
 			BackupNube:           true,
 			ReportePDF:           true,
 			AlertasSwapCompletas: true,
@@ -74,8 +87,9 @@ func EntitlementsDePlan(plan string) Entitlements {
 		}
 	case PlanTallerPro:
 		return Entitlements{
-			MaxVehiculos:         0,
-			MaxSesionesActivas:   0,
+			MaxVehiculos:         50,
+			MaxSesionesActivas:   50,
+			MaxConsultasIAMes:    150,
 			BackupNube:           true,
 			ReportePDF:           true,
 			AlertasSwapCompletas: true,
@@ -85,6 +99,7 @@ func EntitlementsDePlan(plan string) Entitlements {
 		return Entitlements{
 			MaxVehiculos:         1,
 			MaxSesionesActivas:   1,
+			MaxConsultasIAMes:    0,
 			BackupNube:           false,
 			ReportePDF:           false,
 			AlertasSwapCompletas: false,
@@ -95,16 +110,18 @@ func EntitlementsDePlan(plan string) Entitlements {
 
 // Cuenta representa una cuenta persistida en el servidor (uso interno).
 type Cuenta struct {
-	ID            string       `json:"id"`
-	Email         string       `json:"email"`
-	Nombre        string       `json:"nombre"`
-	PasswordHash  string       `json:"passwordHash"`
-	Plan          string       `json:"plan"`
-	Ciclo         string       `json:"ciclo"`
-	VehiculoIDs   []string     `json:"vehiculoIds"`
-	Suscripcion   *Suscripcion `json:"suscripcion,omitempty"`
-	CreadaEn      time.Time    `json:"creadaEn"`
-	ActualizadaEn time.Time    `json:"actualizadaEn"`
+	ID             string       `json:"id"`
+	Email          string       `json:"email"`
+	Nombre         string       `json:"nombre"`
+	PasswordHash   string       `json:"passwordHash"`
+	Plan           string       `json:"plan"`
+	Ciclo          string       `json:"ciclo"`
+	VehiculoIDs    []string     `json:"vehiculoIds"`
+	ConsultasIAMes int          `json:"consultasIaMes,omitempty"`
+	MesConsultasIA string       `json:"mesConsultasIa,omitempty"`
+	Suscripcion    *Suscripcion `json:"suscripcion,omitempty"`
+	CreadaEn       time.Time    `json:"creadaEn"`
+	ActualizadaEn  time.Time    `json:"actualizadaEn"`
 }
 
 // Estados de la suscripción de pago (Mercado Pago).
@@ -323,7 +340,7 @@ func validarPassword(password string) error {
 }
 
 func validarPlan(plan string) bool {
-	return plan == PlanGratis || plan == PlanPlus || plan == PlanTallerPro
+	return plan == PlanGratis || plan == PlanBasico || plan == PlanPlus || plan == PlanTallerPro
 }
 
 func validarCiclo(ciclo string) bool {
@@ -761,7 +778,7 @@ func (s *Store) RegistrarVehiculo(cuentaID, vehiculoID string) (CuentaPublica, e
 		}
 	}
 
-	ent := EntitlementsDePlan(c.Plan)
+	ent := EntitlementsDePlan(c.planEfectivo())
 	if ent.MaxVehiculos > 0 && len(c.VehiculoIDs) >= ent.MaxVehiculos {
 		return c.aPublica(), ErrCupoVehiculosExcedido
 	}
@@ -1113,4 +1130,55 @@ func (s *Store) CuentaPorToken(token string) (CuentaPublica, bool) {
 		return CuentaPublica{}, false
 	}
 	return c.aPublica(), true
+}
+
+// PuedeConsultarIA indica si la cuenta tiene habilitada la IA y aún dispone
+// de consultas sin caché en el mes calendario UTC vigente.
+func (s *Store) PuedeConsultarIA(cuentaID string) (restantes int, maxMes int, ok bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	c, existe := s.cuentas[cuentaID]
+	if !existe {
+		return 0, 0, false
+	}
+	max := EntitlementsDePlan(c.planEfectivo()).MaxConsultasIAMes
+	if max <= 0 {
+		return 0, 0, false
+	}
+	mesActual := time.Now().UTC().Format("2006-01")
+	usadas := 0
+	if c.MesConsultasIA == mesActual {
+		usadas = c.ConsultasIAMes
+	}
+	if usadas >= max {
+		return 0, max, false
+	}
+	return max - usadas, max, true
+}
+
+// RegistrarConsultaIA contabiliza una consulta IA no cacheada en el mes UTC vigente.
+func (s *Store) RegistrarConsultaIA(cuentaID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	c, existe := s.cuentas[cuentaID]
+	if !existe {
+		return ErrCuentaNoEncontrada
+	}
+	mesActual := time.Now().UTC().Format("2006-01")
+	prev := c
+	if c.MesConsultasIA != mesActual {
+		c.MesConsultasIA = mesActual
+		c.ConsultasIAMes = 1
+	} else {
+		c.ConsultasIAMes++
+	}
+	c.ActualizadaEn = time.Now().UTC()
+	s.cuentas[cuentaID] = c
+	if err := s.guardarLocked(); err != nil {
+		s.cuentas[cuentaID] = prev
+		return err
+	}
+	return nil
 }

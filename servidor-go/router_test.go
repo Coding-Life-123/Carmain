@@ -63,6 +63,30 @@ func registrarYToken(t *testing.T, r *gin.Engine, apiKey, email string) string {
 	return res.Token
 }
 
+func routerConCuentaPagoYToken(t *testing.T, apiKey string, rl *seguridad.RateLimiter, email, plan string) (*gin.Engine, *cuentas.Store, string) {
+	t.Helper()
+	store, err := cuentas.NewStore("")
+	if err != nil {
+		t.Fatalf("NewStore error: %v", err)
+	}
+	if _, err := store.AsegurarCuentaSemilla(email, "password123", "Tester Pago", plan, cuentas.CicloMensual); err != nil {
+		t.Fatalf("seed %s error: %v", plan, err)
+	}
+	r := nuevoRouterConCuentas(apiKey, rl, store)
+	wLogin := pedirJSON(r, http.MethodPost, "/api/auth/login", apiKey,
+		`{"email":"`+email+`","password":"password123"}`)
+	if wLogin.Code != http.StatusOK {
+		t.Fatalf("login %s falló (%d): %s", email, wLogin.Code, wLogin.Body.String())
+	}
+	var res struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(wLogin.Body.Bytes(), &res); err != nil || res.Token == "" {
+		t.Fatalf("token inválido en login: %s", wLogin.Body.String())
+	}
+	return r, store, res.Token
+}
+
 func TestHealthPublicoSinKey(t *testing.T) {
 	t.Setenv("GEMINI_API_KEY", "")
 	r := nuevoRouter("secreta", seguridad.NewRateLimiter(60, time.Minute))
@@ -134,8 +158,7 @@ func TestEndpointsIASesionExigenCuenta401(t *testing.T) {
 
 func TestPlanConKeyYCuentaCorrecta(t *testing.T) {
 	t.Setenv("GEMINI_API_KEY", "")
-	r := nuevoRouter("secreta", seguridad.NewRateLimiter(60, time.Minute))
-	tok := registrarYToken(t, r, "secreta", "plan@carmain.test")
+	r, _, tok := routerConCuentaPagoYToken(t, "secreta", seguridad.NewRateLimiter(60, time.Minute), "plan@carmain.test", cuentas.PlanBasico)
 
 	w := pedirConBearer(r, http.MethodGet, paramsPlan, "secreta", tok, "")
 	if w.Code != http.StatusOK {
@@ -143,10 +166,42 @@ func TestPlanConKeyYCuentaCorrecta(t *testing.T) {
 	}
 }
 
+func TestGratisBloqueaIAYBasicoPermiteConTope(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "")
+	r, store, tokBasico := routerConCuentaPagoYToken(t, "secreta", seguridad.NewRateLimiter(120, time.Minute), "basico-ia@carmain.test", cuentas.PlanBasico)
+
+	// Cuenta Gratis → 403 IA_REQUIRES_PAID_PLAN en los 3 endpoints de IA
+	tokGratis := registrarYToken(t, r, "secreta", "gratis-ia@carmain.test")
+	for _, ruta := range []string{
+		paramsPlan,
+		"/api/motorizacion?marca=Toyota&modelo=Corolla&anio=2020",
+		"/api/componente?tipo=motor&codigo=2ZR",
+	} {
+		w := pedirConBearer(r, http.MethodGet, ruta, "secreta", tokGratis, "")
+		if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "IA_REQUIRES_PAID_PLAN") {
+			t.Fatalf("%s con Gratis esperado 403 IA_REQUIRES_PAID_PLAN, got %d: %s", ruta, w.Code, w.Body.String())
+		}
+	}
+
+	// Cuenta Básico consume tope mensual (8 consultas sin caché) y la 9na recibe 429 IA_QUOTA_EXCEEDED
+	cBasico, _ := store.CuentaPorToken(tokBasico)
+	for i := 0; i < 8; i++ {
+		anio := 2001 + i
+		ruta := fmt.Sprintf("/api/motorizacion?marca=MarcaTest%d&modelo=Modelo%d&anio=%d", i, i, anio)
+		w := pedirConBearer(r, http.MethodGet, ruta, "secreta", tokBasico, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("consulta %d en Básico esperada 200, got %d: %s", i+1, w.Code, w.Body.String())
+		}
+	}
+	wExcedido := pedirConBearer(r, http.MethodGet, "/api/motorizacion?marca=Extra&modelo=X&anio=2024", "secreta", tokBasico, "")
+	if wExcedido.Code != http.StatusTooManyRequests || !strings.Contains(wExcedido.Body.String(), "IA_QUOTA_EXCEEDED") {
+		t.Fatalf("9na consulta sin caché en Básico (%s) esperada 429 IA_QUOTA_EXCEEDED, got %d: %s", cBasico.ID, wExcedido.Code, wExcedido.Body.String())
+	}
+}
+
 func TestSinAPIKeyConCuentaFunciona(t *testing.T) {
 	t.Setenv("GEMINI_API_KEY", "")
-	r := nuevoRouter("", seguridad.NewRateLimiter(60, time.Minute))
-	tok := registrarYToken(t, r, "", "lan@carmain.test")
+	r, _, tok := routerConCuentaPagoYToken(t, "", seguridad.NewRateLimiter(60, time.Minute), "lan@carmain.test", cuentas.PlanBasico)
 
 	if w := pedirConBearer(r, http.MethodGet, paramsPlan, "", tok, ""); w.Code != http.StatusOK {
 		t.Errorf("plan debe responder 200, got %d", w.Code)
@@ -158,8 +213,7 @@ func TestSinAPIKeyConCuentaFunciona(t *testing.T) {
 
 func TestCapsYValidacionesATravesDelRouter(t *testing.T) {
 	t.Setenv("GEMINI_API_KEY", "")
-	r := nuevoRouter("secreta", seguridad.NewRateLimiter(60, time.Minute))
-	tok := registrarYToken(t, r, "secreta", "caps@carmain.test")
+	r, _, tok := routerConCuentaPagoYToken(t, "secreta", seguridad.NewRateLimiter(60, time.Minute), "caps@carmain.test", cuentas.PlanBasico)
 
 	ruta := "/api/motorizacion?marca=" + strings.Repeat("a", 65) + "&modelo=B&anio=2000"
 	if w := pedirConBearer(r, http.MethodGet, ruta, "secreta", tok, ""); w.Code != http.StatusBadRequest {
@@ -192,8 +246,7 @@ func TestSesionVehiculoIdLargo400(t *testing.T) {
 func TestRateLimitATravesDelRouter(t *testing.T) {
 	t.Setenv("GEMINI_API_KEY", "")
 	rl := seguridad.NewRateLimiter(3, time.Minute)
-	r := nuevoRouter("secreta", rl)
-	tok := registrarYToken(t, r, "secreta", "rl@carmain.test")
+	r, _, tok := routerConCuentaPagoYToken(t, "secreta", rl, "rl@carmain.test", cuentas.PlanBasico)
 
 	for i := 1; i <= 3; i++ {
 		if w := pedirConBearer(r, http.MethodGet, paramsPlan, "secreta", tok, ""); w.Code != http.StatusOK {
@@ -488,6 +541,24 @@ func TestRutaWebMecanicoPublicaConCSP(t *testing.T) {
 	}
 }
 
+func TestRutaWebAppPublicaYRedirecciones(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "")
+	r := nuevoRouter("secreta", seguridad.NewRateLimiter(60, time.Minute))
+
+	wRoot := pedirJSON(r, http.MethodGet, "/", "", "")
+	if wRoot.Code != http.StatusFound || wRoot.Header().Get("Location") != "/app/" {
+		t.Fatalf("/ esperado 302 -> /app/, got %d (%s)", wRoot.Code, wRoot.Header().Get("Location"))
+	}
+
+	wApp := pedirJSON(r, http.MethodGet, "/app/", "", "")
+	if wApp.Code != http.StatusOK || !strings.Contains(wApp.Body.String(), "<title>CarMain</title>") {
+		t.Fatalf("/app/ esperado 200 con index.html de CarMain, got %d", wApp.Code)
+	}
+	if csp := wApp.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "'wasm-unsafe-eval'") {
+		t.Errorf("CSP en /app/ debe permitir wasm-unsafe-eval, got %q", csp)
+	}
+}
+
 func TestCuentasYTopesEnRouter(t *testing.T) {
 	t.Setenv("GEMINI_API_KEY", "")
 	store, err := cuentas.NewStore("")
@@ -532,7 +603,7 @@ func TestCuentasYTopesEnRouter(t *testing.T) {
 		t.Fatalf("liberar vehículo esperado 200, got %d: %s", wLib.Code, wLib.Body.String())
 	}
 
-	// 4. Login cuenta Plus y verificar sin topes
+	// 4. Login cuenta Plus y verificar tope de 10 vehículos
 	wLogin := pedirJSON(r, http.MethodPost, "/api/auth/login", "secreta", `{"email":"plus@carmain.test","password":"secret123"}`)
 	if wLogin.Code != http.StatusOK {
 		t.Fatalf("login plus esperado 200, got %d: %s", wLogin.Code, wLogin.Body.String())
@@ -542,11 +613,25 @@ func TestCuentasYTopesEnRouter(t *testing.T) {
 	}
 	_ = json.Unmarshal(wLogin.Body.Bytes(), &respPlus)
 
-	for _, id := range []string{"p-1", "p-2", "p-3"} {
+	for i := 1; i <= 10; i++ {
+		id := fmt.Sprintf("p-%d", i)
 		w := pedirConBearer(r, http.MethodPost, "/api/cuenta/vehiculos", "secreta", respPlus.Token, `{"vehiculoId":"`+id+`"}`)
 		if w.Code != http.StatusOK {
 			t.Fatalf("plus vehiculo %s esperado 200, got %d: %s", id, w.Code, w.Body.String())
 		}
+	}
+	wPlus11 := pedirConBearer(r, http.MethodPost, "/api/cuenta/vehiculos", "secreta", respPlus.Token, `{"vehiculoId":"p-11"}`)
+	if wPlus11.Code != http.StatusForbidden {
+		t.Fatalf("11vo vehiculo en Plus esperado 403, got %d: %s", wPlus11.Code, wPlus11.Body.String())
+	}
+
+	// 5. GET /api/planes expone catálogo y límites sin exigir Bearer
+	wPlanes := pedirJSON(r, http.MethodGet, "/api/planes", "secreta", "")
+	if wPlanes.Code != http.StatusOK {
+		t.Fatalf("GET /api/planes esperado 200, got %d: %s", wPlanes.Code, wPlanes.Body.String())
+	}
+	if !strings.Contains(wPlanes.Body.String(), `"maxVehiculos":10`) || !strings.Contains(wPlanes.Body.String(), `"mensualCop":5900`) {
+		t.Errorf("GET /api/planes no refleja límites/precios esperados: %s", wPlanes.Body.String())
 	}
 	for i := 0; i < 2; i++ {
 		w := pedirConBearer(r, http.MethodPost, "/api/sesion", "secreta", respPlus.Token, `{"vehiculoId":"p-1","duracionSegundos":3600}`)
@@ -660,12 +745,7 @@ func TestSSESesionEventosEmiteRevocadaAlInstante(t *testing.T) {
 
 func TestPlanYMotorizacionMotocicletaEnRouter(t *testing.T) {
 	t.Setenv("GEMINI_API_KEY", "")
-	store, err := cuentas.NewStore("")
-	if err != nil {
-		t.Fatalf("NewStore error: %v", err)
-	}
-	r := nuevoRouterConCuentas("secreta", seguridad.NewRateLimiter(60, time.Minute), store)
-	tok := registrarYToken(t, r, "secreta", "moto-test@carmain.test")
+	r, _, tok := routerConCuentaPagoYToken(t, "secreta", seguridad.NewRateLimiter(60, time.Minute), "moto-test@carmain.test", cuentas.PlanBasico)
 
 	// Plan moto con CADENA funciona (fallback sin Gemini key)
 	wMoto := pedirConBearer(r, http.MethodGet,

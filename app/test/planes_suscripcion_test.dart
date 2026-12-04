@@ -4,9 +4,12 @@ import 'package:car_main/data/vehiculo_repository.dart';
 import 'package:car_main/database/database.dart';
 import 'package:car_main/models/componente.dart';
 import 'package:car_main/models/enums.dart';
+import 'package:car_main/models/motorizacion.dart';
+import 'package:car_main/models/plan_mantenimiento.dart';
 import 'package:car_main/models/plan_suscripcion.dart';
 import 'package:car_main/models/vehiculo.dart';
 import 'package:car_main/providers/providers.dart';
+import 'package:car_main/providers/suscripcion_providers.dart';
 import 'package:car_main/screens/garage/garaje_sidebar.dart';
 import 'package:car_main/screens/planes/planes_screen.dart';
 import 'package:car_main/services/api_client.dart';
@@ -105,6 +108,147 @@ void main() {
 
       final lista = await repo.getAllVehiculos();
       expect(lista.length, 2);
+
+      // Plus ahora tiene tope de 10 vehículos (no ilimitado).
+      for (int i = 3; i <= 10; i++) {
+        await container
+            .read(crearVehiculoProvider((_vehiculoPrueba('p-$i'), true)).future);
+      }
+      await expectLater(
+        container
+            .read(crearVehiculoProvider((_vehiculoPrueba('p-11'), true)).future),
+        throwsA(isA<QuotaExceededException>()),
+      );
+    });
+
+    test('CatalogoPlanesNotifier actualiza límites y precios desde el servidor',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final apiFake = _ApiSpyPlan(
+        catalogoRemoto: CatalogoRemotoPlanes({
+          TipoPlanSuscripcion.gratis: const OfertaPlanRemota(
+            plan: TipoPlanSuscripcion.gratis,
+            nombre: 'Gratis',
+            mensualCop: 0,
+            anualCop: 0,
+            equivalenteMensualAnualCop: 0,
+            entitlements: EntitlementsPlan(
+              maxVehiculos: 2,
+              maxSesionesActivas: 1,
+              maxConsultasIaMes: 0,
+              backupNube: false,
+              reportePdf: false,
+              alertasSwapCompletas: false,
+              selloTaller: false,
+            ),
+          ),
+          TipoPlanSuscripcion.plus: const OfertaPlanRemota(
+            plan: TipoPlanSuscripcion.plus,
+            nombre: 'CarMain Plus',
+            mensualCop: 16900,
+            anualCop: 139000,
+            equivalenteMensualAnualCop: 11583,
+            entitlements: EntitlementsPlan(
+              maxVehiculos: 12,
+              maxSesionesActivas: 12,
+              maxConsultasIaMes: 40,
+              backupNube: true,
+              reportePdf: true,
+              alertasSwapCompletas: true,
+              selloTaller: false,
+            ),
+          ),
+        }),
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          apiClientProvider.overrideWithValue(apiFake),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      expect(container.read(entitlementsActualesProvider).maxVehiculos, 1);
+      await container.read(catalogoPlanesProvider.notifier).refrescar();
+
+      expect(container.read(entitlementsActualesProvider).maxVehiculos, 2);
+      final plus =
+          container.read(catalogoPlanesProvider).oferta(TipoPlanSuscripcion.plus);
+      expect(plus.mensualCop, 16900);
+      expect(plus.entitlements.maxVehiculos, 12);
+    });
+
+    test('Plan Gratis bloquea IA (motorizacion y solicitarPlan) y Plan Básico la habilita',
+        () async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repo = VehiculoRepository(db);
+      final apiFake = _ApiSpyPlan();
+
+      // 1. Cuenta Gratis: motorización devuelve null sin llamar API y vehículo usa plan base local.
+      final cuentaGratis = CuentaUsuario(
+        id: 'cta-gratis',
+        email: 'gratis@carmain.app',
+        nombre: 'Tester Gratis',
+        plan: TipoPlanSuscripcion.gratis,
+        ciclo: CicloFacturacion.mensual,
+        vehiculoIds: const [],
+        entitlements: EntitlementsPlan.porPlan(TipoPlanSuscripcion.gratis),
+      );
+      SharedPreferences.setMockInitialValues({
+        'carmain_auth_token': 'tok-gratis',
+        'carmain_cuenta_cache': jsonEncode(cuentaGratis.toJson()),
+      });
+      var prefs = await SharedPreferences.getInstance();
+
+      final cGratis = ProviderContainer(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          repositoryProvider.overrideWithValue(repo),
+          conexionServidorProvider.overrideWith((_) async => true),
+          apiClientProvider.overrideWithValue(apiFake),
+        ],
+      );
+      addTearDown(cGratis.dispose);
+
+      final sugGratis = await cGratis
+          .read(motorizacionBusquedaProvider('automovil|Toyota|Corolla|2020|').future);
+      expect(sugGratis, isNull);
+      await cGratis
+          .read(crearVehiculoProvider((_vehiculoPrueba('g-1'), true)).future);
+      expect(apiFake.llamadasIa, 0);
+
+      // 2. Cuenta Básico: sí invoca motorización.
+      final cuentaBasico = CuentaUsuario(
+        id: 'cta-basico',
+        email: 'basico@carmain.app',
+        nombre: 'Tester Básico',
+        plan: TipoPlanSuscripcion.basico,
+        ciclo: CicloFacturacion.mensual,
+        vehiculoIds: const [],
+        entitlements: EntitlementsPlan.porPlan(TipoPlanSuscripcion.basico),
+      );
+      SharedPreferences.setMockInitialValues({
+        'carmain_auth_token': 'tok-basico',
+        'carmain_cuenta_cache': jsonEncode(cuentaBasico.toJson()),
+      });
+      prefs = await SharedPreferences.getInstance();
+
+      final cBasico = ProviderContainer(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          repositoryProvider.overrideWithValue(repo),
+          conexionServidorProvider.overrideWith((_) async => true),
+          apiClientProvider.overrideWithValue(apiFake),
+        ],
+      );
+      addTearDown(cBasico.dispose);
+
+      await cBasico
+          .read(motorizacionBusquedaProvider('automovil|Toyota|Corolla|2020|').future);
+      expect(apiFake.llamadasIa, 1);
     });
   });
 
@@ -132,17 +276,23 @@ void main() {
       expect(find.text('CarMain Plus'), findsOneWidget);
       expect(find.textContaining('119.000'), findsOneWidget);
 
+      await tester.scrollUntilVisible(find.text('CarMain Básico'), 200);
+      expect(find.text('CarMain Básico'), findsOneWidget);
+      expect(find.textContaining('49.900'), findsOneWidget);
+
       // Cambiar a Mensual
+      await tester.scrollUntilVisible(find.text('Mensual'), -200);
       await tester.tap(find.text('Mensual'));
       await tester.pumpAndSettle();
       expect(find.textContaining('14.900'), findsOneWidget);
+      expect(find.textContaining('5.900'), findsOneWidget);
 
       // Bajar al bloque Plan Gratis dentro del ListView
       await tester.scrollUntilVisible(find.text('Plan Gratis'), 200);
       expect(find.text('Plan Gratis'), findsOneWidget);
 
       // Volver arriba y cambiar a Para Talleres
-      await tester.scrollUntilVisible(find.text('Para Talleres'), -200);
+      await tester.scrollUntilVisible(find.text('Para Talleres'), -300);
       await tester.tap(find.text('Para Talleres'));
       await tester.pumpAndSettle();
       expect(find.text('Taller Pro'), findsOneWidget);
@@ -185,4 +335,35 @@ void main() {
       expect(find.text('Nuevo vehículo (Límite 1/1)'), findsOneWidget);
     });
   });
+}
+
+class _ApiSpyPlan extends ApiClient {
+  _ApiSpyPlan({this.catalogoRemoto}) : super(baseUrl: 'http://localhost:8080');
+
+  final CatalogoRemotoPlanes? catalogoRemoto;
+  int llamadasIa = 0;
+
+  @override
+  Future<CatalogoRemotoPlanes?> obtenerCatalogoPlanes() async => catalogoRemoto;
+
+  @override
+  Future<SugerenciasMotorizacion?> buscarMotorizacion({
+    TipoVehiculo tipoVehiculo = TipoVehiculo.automovil,
+    required String marca,
+    required String modelo,
+    required int anio,
+    String? trim,
+  }) async {
+    llamadasIa++;
+    return const SugerenciasMotorizacion(motores: [], transmisiones: []);
+  }
+
+  @override
+  Future<PlanMantenimiento?> solicitarPlan(
+    Vehiculo vehiculo, {
+    Duration? receiveTimeout,
+  }) async {
+    llamadasIa++;
+    return null;
+  }
 }

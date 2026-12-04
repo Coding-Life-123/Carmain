@@ -51,6 +51,11 @@ func (h *Handler) MotorizacionHandler(c *gin.Context) {
 		return
 	}
 
+	cuentaID, permitido := h.verificarAccesoIA(c)
+	if !permitido {
+		return
+	}
+
 	clave := fmt.Sprintf("%s|%s|%s|%d|%s", tipoVehiculo, marca, modelo, anio, trim)
 
 	// 1. Buscar en cache
@@ -66,6 +71,10 @@ func (h *Handler) MotorizacionHandler(c *gin.Context) {
 		return
 	}
 	cacheMotorizaciones.mu.Unlock()
+
+	if !h.verificarCupoIAMiss(c, cuentaID) {
+		return
+	}
 
 	// 2. Investigar con singleflight + context
 	ctx := c.Request.Context()
@@ -94,6 +103,7 @@ func (h *Handler) MotorizacionHandler(c *gin.Context) {
 		}
 		return r, nil
 	})
+	h.registrarUsoIAMiss(cuentaID)
 
 	c.JSON(http.StatusOK, resp)
 }

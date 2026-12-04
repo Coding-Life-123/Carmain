@@ -894,7 +894,12 @@ class _CrearVehiculoScreenState extends ConsumerState<CrearVehiculoScreen> {
                             const SizedBox(width: 6),
                             Expanded(
                               child: Text(
-                                'Sin sugerencias para este chasis — completa a mano',
+                                ref.watch(sharedPreferencesProvider) != null &&
+                                        !ref
+                                            .watch(entitlementsActualesProvider)
+                                            .iaHabilitada
+                                    ? 'Plan Gratis: sin búsqueda IA (usará plan base local). Con Básico o Plus se habilita IA.'
+                                    : 'Sin sugerencias para este chasis — completa a mano',
                                 style: TextStyle(
                                     fontSize: 12, color: theme.hintColor),
                               ),

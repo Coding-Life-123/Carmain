@@ -1,20 +1,17 @@
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' show Color;
-import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:qr_flutter/qr_flutter.dart';
-import 'package:share_plus/share_plus.dart';
 
 import '../models/enums.dart';
 import '../models/plan_mantenimiento.dart';
 import '../models/registro_mantenimiento.dart';
 import '../models/vehiculo.dart';
 import '../utils/analitica_vehiculo.dart';
+import '../utils/descarga_archivo.dart';
 import '../utils/formato.dart';
 import '../widgets/estado_plan.dart';
 
@@ -82,20 +79,18 @@ class PasaportePdfService {
     );
 
     final bytes = await doc.save();
-    final tempDir = await getTemporaryDirectory();
     final nombre = 'pasaporte-'
         '${vehiculo.marca}-${vehiculo.modelo}-${vehiculo.anio}'
         '.pdf'
         .toLowerCase()
         .replaceAll(' ', '-');
-    final ruta = p.join(tempDir.path, nombre);
-    await File(ruta).writeAsBytes(bytes, flush: true);
-
-    await Share.shareXFiles(
-      [XFile(ruta, mimeType: 'application/pdf')],
-      subject: 'Pasaporte Digital · ${vehiculo.nombreCompleto}',
+    final resultado = await exportarYCompartirBytes(
+      bytes: bytes,
+      nombreArchivo: nombre,
+      mimeType: 'application/pdf',
+      asunto: 'Pasaporte Digital · ${vehiculo.nombreCompleto}',
     );
-    return ruta;
+    return resultado ?? nombre;
   }
 
   // ─────────────────────────── Secciones ───────────────────────────

@@ -44,6 +44,11 @@ func (h *Handler) ComponenteHandler(c *gin.Context) {
 		return
 	}
 
+	cuentaID, permitido := h.verificarAccesoIA(c)
+	if !permitido {
+		return
+	}
+
 	clave := fmt.Sprintf("%s|%s", tipo, codigo)
 
 	cacheComponentes.mu.Lock()
@@ -58,6 +63,10 @@ func (h *Handler) ComponenteHandler(c *gin.Context) {
 		return
 	}
 	cacheComponentes.mu.Unlock()
+
+	if !h.verificarCupoIAMiss(c, cuentaID) {
+		return
+	}
 
 	ctx := c.Request.Context()
 	resp, _ := componenteCoalescer.Do(clave, func() (*respuestaComponente, error) {
@@ -85,6 +94,7 @@ func (h *Handler) ComponenteHandler(c *gin.Context) {
 		}
 		return r, nil
 	})
+	h.registrarUsoIAMiss(cuentaID)
 
 	c.JSON(http.StatusOK, resp)
 }

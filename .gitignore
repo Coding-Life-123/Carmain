@@ -24,6 +24,7 @@ servidor-go/data/
 credenciales_prueba.txt
 servidor-go/vendor/
 servidor-go/build/
+servidor-go/webapp/dist/
 servidor-go/*.log
 
 # IDE

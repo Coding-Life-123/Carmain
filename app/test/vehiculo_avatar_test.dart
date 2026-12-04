@@ -49,6 +49,25 @@ void main() {
       final urlsBajaj = resolverUrlsLogoMarca('Bajaj',
           tipoVehiculo: TipoVehiculo.motocicleta);
       expect(urlsBajaj.first, contains('bajajauto.com'));
+      expect(
+        resolverAssetLogoMarca('Bajaj', tipoVehiculo: TipoVehiculo.motocicleta),
+        'assets/images/marcas/bajaj.png',
+      );
+      expect(
+        resolverAssetLogoMarca('Honda', tipoVehiculo: TipoVehiculo.motocicleta),
+        'assets/images/marcas/honda_moto.png',
+      );
+      expect(
+        resolverAssetLogoMarca('Honda', tipoVehiculo: TipoVehiculo.automovil),
+        isNull,
+      );
+
+      final urlsSuzukiMoto = resolverUrlsLogoMarca('Suzuki',
+          tipoVehiculo: TipoVehiculo.motocicleta);
+      final urlsSuzukiAuto =
+          resolverUrlsLogoMarca('Suzuki', tipoVehiculo: TipoVehiculo.automovil);
+      expect(urlsSuzukiMoto.first, contains('javimogan/vehicle-logos-dataset'));
+      expect(urlsSuzukiAuto.first, contains('javimogan/vehicle-logos-dataset'));
     });
   });
 

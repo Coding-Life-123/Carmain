@@ -13,6 +13,7 @@ import (
 	"github.com/carmain/servidor-go/relay"
 	"github.com/carmain/servidor-go/seguridad"
 	"github.com/carmain/servidor-go/shared"
+	"github.com/carmain/servidor-go/webapp"
 	"github.com/carmain/servidor-go/webmecanico"
 	"github.com/gin-gonic/gin"
 )
@@ -72,6 +73,7 @@ func nuevoRouterConCuentas(apiKey string, rl *seguridad.RateLimiter, store *cuen
 	})
 
 	h := biblioteca.NewHandler()
+	h.Cuentas = store
 	ch := cuentas.NewHandler(store)
 	ch.OnCerrarSesiones = func(codigos []string) {
 		for _, cod := range codigos {
@@ -136,11 +138,24 @@ func nuevoRouterConCuentas(apiKey string, rl *seguridad.RateLimiter, store *cuen
 	r.GET("/m", mHandler)
 	r.GET("/m/*path", mHandler)
 
+	// Interfaz Web / PWA del dueño (Flutter Web)
+	appHandler := webapp.Handler()
+	r.GET("/", func(c *gin.Context) {
+		c.Redirect(http.StatusFound, "/app/")
+	})
+	r.GET("/app", func(c *gin.Context) {
+		c.Redirect(http.StatusMovedPermanently, "/app/")
+	})
+	r.GET("/app/*path", appHandler)
+
 	protegido := r.Group("/")
 	protegido.Use(seguridad.APIKeyMiddleware(apiKey))
 	{
 		api := protegido.Group("/api", rlGlobal.Middleware(), seguridad.CapsMiddleware(64,
 			"marca", "modelo", "trim", "codigo", "motorCodigo", "transCodigo", "motorOriginal", "transOriginal"))
+
+		// Catálogo público de planes, precios y límites vigentes (single source of truth)
+		api.GET("/planes", ch.ObtenerCatalogoPlanesHandler)
 
 		// Autenticación y gestión de cuentas
 		api.POST("/auth/registro",

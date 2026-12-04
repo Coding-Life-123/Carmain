@@ -1,10 +1,7 @@
-import 'dart:io';
-
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 
 import '../../data/vehiculo_repository.dart';
 import '../../models/plan_mantenimiento.dart';
@@ -12,6 +9,7 @@ import '../../models/registro_mantenimiento.dart';
 import '../../models/vehiculo.dart';
 import '../../providers/providers.dart';
 import '../../utils/formato.dart';
+import '../../utils/media_storage.dart';
 import '../../widgets/estado_plan.dart';
 
 /// Pantalla para registrar un mantenimiento realizado sobre un vehículo.
@@ -81,25 +79,19 @@ class _RegistrarMantenimientoScreenState
     try {
       final picker = ImagePicker();
       final picked = await picker.pickMultiImage(
-        maxWidth: 1280,
-        maxHeight: 960,
-        imageQuality: 85,
+        maxWidth: kIsWeb ? 960 : 1280,
+        maxHeight: kIsWeb ? 720 : 960,
+        imageQuality: kIsWeb ? 78 : 85,
       );
       if (picked.isEmpty) return;
 
-      final appDir = await getApplicationDocumentsDirectory();
-      final dir = Directory(p.join(appDir.path, 'evidencias'));
-      if (!await dir.exists()) {
-        await dir.create(recursive: true);
-      }
-
       for (final foto in picked) {
-        final ext =
-            p.extension(foto.path).isEmpty ? '.jpg' : p.extension(foto.path);
-        final fileName =
-            'ev_${DateTime.now().millisecondsSinceEpoch}_${_evidencias.length}$ext';
-        final saved = await File(foto.path).copy(p.join(dir.path, fileName));
-        _evidencias.add(saved.path);
+        final savedRef = await guardarFotoLocal(
+          foto,
+          subcarpeta: 'evidencias',
+          prefijoNombre: 'ev_${_evidencias.length}',
+        );
+        _evidencias.add(savedRef);
       }
       if (mounted) setState(() {});
     } catch (e) {
@@ -112,11 +104,7 @@ class _RegistrarMantenimientoScreenState
   }
 
   Future<void> _quitarEvidencia(int index) async {
-    final ruta = _evidencias[index];
-    try {
-      final f = File(ruta);
-      if (await f.exists()) await f.delete();
-    } catch (_) {}
+    await eliminarFotoLocal(_evidencias[index]);
     setState(() => _evidencias.removeAt(index));
   }
 
@@ -489,8 +477,8 @@ class _RegistrarMantenimientoScreenState
                     children: [
                       ClipRRect(
                         borderRadius: BorderRadius.circular(10),
-                        child: Image.file(
-                          File(_evidencias[index]),
+                        child: construirImagenLocal(
+                          _evidencias[index],
                           width: 96,
                           height: 96,
                           fit: BoxFit.cover,

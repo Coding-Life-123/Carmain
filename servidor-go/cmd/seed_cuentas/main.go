@@ -77,10 +77,15 @@ func main() {
 	}
 
 	emailGratis := "prueba.gratis@carmain.app"
+	emailBasico := "prueba.basico@carmain.app"
 	emailPlus := "prueba.plus@carmain.app"
 	emailTaller := "prueba.taller@carmain.app"
 
 	passGratis, err := obtenerORotarPass(emailGratis)
+	if err != nil {
+		log.Fatal(err)
+	}
+	passBasico, err := obtenerORotarPass(emailBasico)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -107,6 +112,7 @@ func main() {
 	}
 
 	cGratis := asegurarSiFaltaOActualizar(emailGratis, passGratis, "Usuario Prueba Gratis", cuentas.PlanGratis, cuentas.CicloMensual)
+	cBasico := asegurarSiFaltaOActualizar(emailBasico, passBasico, "Usuario Prueba Básico", cuentas.PlanBasico, cuentas.CicloAnual)
 	cPlus := asegurarSiFaltaOActualizar(emailPlus, passPlus, "Usuario Prueba Plus", cuentas.PlanPlus, cuentas.CicloAnual)
 	cTaller := asegurarSiFaltaOActualizar(emailTaller, passTaller, "Taller Prueba Pro", cuentas.PlanTallerPro, cuentas.CicloAnual)
 
@@ -116,13 +122,19 @@ func main() {
 		"",
 		"=== CUENTAS PARA DUEÑOS ===",
 		"",
-		"1) Plan GRATIS (tope: 1 vehículo, 1 sesión activa de taller)",
+		"1) Plan GRATIS (tope: 1 vehículo, 1 sesión activa, sin IA)",
 		fmt.Sprintf("   Correo:     %s", cGratis.Email),
 		fmt.Sprintf("   Contraseña: %s", passGratis),
 		fmt.Sprintf("   Plan:       %s", cGratis.Plan),
 		fmt.Sprintf("   ID cuenta:  %s", cGratis.ID),
 		"",
-		"2) Plan CARMAIN PLUS (vehículos y sesiones ilimitadas · $14.900/mes o $119.000/año)",
+		"2) Plan CARMAIN BÁSICO (1 vehículo, IA + backup nube · $5.900/mes o $49.900/año)",
+		fmt.Sprintf("   Correo:     %s", cBasico.Email),
+		fmt.Sprintf("   Contraseña: %s", passBasico),
+		fmt.Sprintf("   Plan:       %s (%s)", cBasico.Plan, cBasico.Ciclo),
+		fmt.Sprintf("   ID cuenta:  %s", cBasico.ID),
+		"",
+		"3) Plan CARMAIN PLUS (hasta 10 vehículos/sesiones · $14.900/mes o $119.000/año)",
 		fmt.Sprintf("   Correo:     %s", cPlus.Email),
 		fmt.Sprintf("   Contraseña: %s", passPlus),
 		fmt.Sprintf("   Plan:       %s (%s)", cPlus.Plan, cPlus.Ciclo),
@@ -130,7 +142,7 @@ func main() {
 		"",
 		"=== CUENTA PARA TALLER ===",
 		"",
-		"3) Plan TALLER PRO ($59.900/mes o $549.000/año)",
+		"4) Plan TALLER PRO (hasta 50 vehículos/sesiones · $59.900/mes o $549.000/año)",
 		fmt.Sprintf("   Correo:     %s", cTaller.Email),
 		fmt.Sprintf("   Contraseña: %s", passTaller),
 		fmt.Sprintf("   Plan:       %s (%s)", cTaller.Plan, cTaller.Ciclo),

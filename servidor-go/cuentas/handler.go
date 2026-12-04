@@ -218,6 +218,14 @@ func (h *Handler) ObtenerCuentaHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"cuenta": cuenta})
 }
 
+// ObtenerCatalogoPlanesHandler maneja GET /api/planes: devuelve precios y
+// topes vigentes definidos en el servidor para evitar hardcodear límites en la app.
+func (h *Handler) ObtenerCatalogoPlanesHandler(c *gin.Context) {
+	c.JSON(http.StatusOK, gin.H{
+		"planes": CatalogoPublicoPlanes(),
+	})
+}
+
 type registrarVehiculoRequest struct {
 	VehiculoID string `json:"vehiculoId" binding:"required"`
 }
@@ -734,6 +742,7 @@ p{font-size:14px;color:#666;line-height:1.5;margin:0}
 <h1>Pago procesado</h1>
 <p>Gracias por tu compra. Vuelve a CarMain y toca <b>"Ya pagué"</b> para
 actualizar tu plan.</p>
+<p style="margin-top:16px"><a href="/app/" style="display:inline-block;padding:10px 18px;border-radius:10px;background:#1c6e54;color:#fff;text-decoration:none;font-weight:600">Volver a CarMain Web</a></p>
 </div></body></html>`))
 }
 

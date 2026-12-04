@@ -344,6 +344,14 @@ class ApiClient {
         Map<String, dynamic>.from(data['cuenta'] as Map));
   }
 
+  /// Obtiene el catálogo vigente de planes, precios y límites desde el servidor.
+  Future<CatalogoRemotoPlanes?> obtenerCatalogoPlanes() async {
+    final response = await _dio.get('/api/planes');
+    final data = response.data;
+    if (data is! Map) return null;
+    return CatalogoRemotoPlanes.fromJson(Map<String, dynamic>.from(data));
+  }
+
   /// Registra un vehículo en el cupo de la cuenta autenticada.
   /// Lanza [QuotaExceededException] si supera el tope del plan.
   Future<CuentaUsuario> registrarVehiculoEnCuenta(String vehiculoId) async {

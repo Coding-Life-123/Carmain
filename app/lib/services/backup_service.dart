@@ -1,17 +1,14 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:drift/drift.dart' show Value;
 import 'package:flutter/foundation.dart';
-import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
-import 'package:share_plus/share_plus.dart';
 
 import '../data/vehiculo_repository.dart';
 import '../database/database.dart';
 import '../models/plan_mantenimiento.dart';
 import '../models/registro_mantenimiento.dart';
 import '../models/vehiculo.dart';
+import '../utils/descarga_archivo.dart';
 import 'api_client.dart';
 
 /// Exportación e importación de datos locales (M-2, fase 1).
@@ -61,19 +58,21 @@ class BackupService {
     };
   }
 
-  /// Exporta un vehículo y abre el share sheet con el archivo .json.
-  /// Retorna la ruta del archivo generado (null si el usuario no comparte).
+  /// Exporta un vehículo y abre el share sheet (o descarga en Web) con el .json.
+  /// Retorna la ruta/nombre del archivo generado.
   Future<String?> exportarVehiculo(String vehiculoId) async {
     final data = await construirBackupVehiculo(vehiculoId);
     final vehiculo = await _repo.getVehiculo(vehiculoId);
     final nombre = _nombreArchivo(
         '${vehiculo?.marca}-${vehiculo?.modelo}-${vehiculo?.anio}');
-    final ruta = await _escribirArchivo(nombre, data);
-    await Share.shareXFiles(
-      [XFile(ruta, mimeType: 'application/json')],
-      subject: 'Backup CarMain · ${vehiculo?.nombreCompleto}',
+    final bytes =
+        Uint8List.fromList(utf8.encode(const JsonEncoder.withIndent('  ').convert(data)));
+    return exportarYCompartirBytes(
+      bytes: bytes,
+      nombreArchivo: nombre,
+      mimeType: 'application/json',
+      asunto: 'Backup CarMain · ${vehiculo?.nombreCompleto}',
     );
-    return ruta;
   }
 
   /// Exporta TODO el garaje en un solo archivo.
@@ -88,13 +87,14 @@ class BackupService {
     for (final v in vehiculos) {
       data['vehiculos'][v.id] = await construirBackupVehiculo(v.id);
     }
-    final ruta =
-        await _escribirArchivo(_nombreArchivo('garaje-completo'), data);
-    await Share.shareXFiles(
-      [XFile(ruta, mimeType: 'application/json')],
-      subject: 'Backup CarMain · garaje completo',
+    final bytes =
+        Uint8List.fromList(utf8.encode(const JsonEncoder.withIndent('  ').convert(data)));
+    return exportarYCompartirBytes(
+      bytes: bytes,
+      nombreArchivo: _nombreArchivo('garaje-completo'),
+      mimeType: 'application/json',
+      asunto: 'Backup CarMain · garaje completo',
     );
-    return ruta;
   }
 
   String _nombreArchivo(String base) {
@@ -105,14 +105,6 @@ class BackupService {
         .replaceAll(RegExp(r'^-|-$'), '');
     final fecha = DateTime.now().toIso8601String().substring(0, 10);
     return 'carmain-$limpio-$fecha.json';
-  }
-
-  Future<String> _escribirArchivo(String nombre, Map<String, dynamic> data) async {
-    final tempDir = await getTemporaryDirectory();
-    final ruta = p.join(tempDir.path, nombre);
-    final file = File(ruta);
-    await file.writeAsString(const JsonEncoder.withIndent('  ').convert(data));
-    return ruta;
   }
 
   // ─────────────────── Nube (M-2 fase Plus) ───────────────────
@@ -153,7 +145,13 @@ class BackupService {
   /// Lee un archivo de backup (desde un path elegido con file_picker) e
   /// importa sus datos. Retorna el número de vehículos importados.
   Future<int> importarArchivo(String ruta) async {
-    final raw = await File(ruta).readAsString();
+    final raw = await leerArchivoTexto(ruta);
+    return importarJson(jsonDecode(raw) as Map<String, dynamic>);
+  }
+
+  /// Importa un backup a partir de sus bytes UTF-8 (Web y desktop/móvil con data).
+  Future<int> importarBytes(Uint8List bytes) async {
+    final raw = utf8.decode(bytes);
     return importarJson(jsonDecode(raw) as Map<String, dynamic>);
   }
 

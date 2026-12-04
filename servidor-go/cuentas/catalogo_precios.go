@@ -14,8 +14,10 @@ type OfertaPlan struct {
 // cliente jamás envía montos — solo plan+ciclo, y el servidor resuelve
 // cuánto cobrar. Coincide con CatalogoPlanes de la app (display-only).
 var catalogo = map[string]OfertaPlan{
-	PlanPlus + "|" + CicloMensual:  {Monto: 14900, Frequency: 1},
-	PlanPlus + "|" + CicloAnual:    {Monto: 119000, Frequency: 12},
+	PlanBasico + "|" + CicloMensual:    {Monto: 5900, Frequency: 1},
+	PlanBasico + "|" + CicloAnual:      {Monto: 49900, Frequency: 12},
+	PlanPlus + "|" + CicloMensual:      {Monto: 14900, Frequency: 1},
+	PlanPlus + "|" + CicloAnual:        {Monto: 119000, Frequency: 12},
 	PlanTallerPro + "|" + CicloMensual: {Monto: 59900, Frequency: 1},
 	PlanTallerPro + "|" + CicloAnual:   {Monto: 549000, Frequency: 12},
 }
@@ -30,10 +32,55 @@ func CatalogoPlanes(plan, ciclo string) (OfertaPlan, bool) {
 // (idénticos en ambas tiendas) a plan+ciclo. Configurados en Play Console
 // y App Store Connect.
 var productosTienda = map[string]string{
+	"carmain.basico.mensual": PlanBasico + "|" + CicloMensual,
+	"carmain.basico.anual":   PlanBasico + "|" + CicloAnual,
 	"carmain.plus.mensual":   PlanPlus + "|" + CicloMensual,
 	"carmain.plus.anual":     PlanPlus + "|" + CicloAnual,
 	"carmain.taller.mensual": PlanTallerPro + "|" + CicloMensual,
 	"carmain.taller.anual":   PlanTallerPro + "|" + CicloAnual,
+}
+
+// PlanPublico expone precios y entitlements vigentes para que los clientes
+// (Android/Web) obtengan los límites desde el servidor sin recompilar.
+type PlanPublico struct {
+	Plan                       string       `json:"plan"`
+	Nombre                     string       `json:"nombre"`
+	MensualCop                 int          `json:"mensualCop"`
+	AnualCop                   int          `json:"anualCop"`
+	EquivalenteMensualAnualCop int          `json:"equivalenteMensualAnualCop"`
+	Entitlements               Entitlements `json:"entitlements"`
+}
+
+// CatalogoPublicoPlanes devuelve todos los planes ordenados con sus precios y
+// entitlements actuales derivados de la única fuente de verdad del servidor.
+func CatalogoPublicoPlanes() []PlanPublico {
+	defs := []struct {
+		plan, nombre string
+	}{
+		{PlanGratis, "Gratis"},
+		{PlanBasico, "CarMain Básico"},
+		{PlanPlus, "CarMain Plus"},
+		{PlanTallerPro, "Taller Pro"},
+	}
+	res := make([]PlanPublico, 0, len(defs))
+	for _, d := range defs {
+		m, _ := CatalogoPlanes(d.plan, CicloMensual)
+		a, _ := CatalogoPlanes(d.plan, CicloAnual)
+		anualCop := int(a.Monto)
+		equiv := 0
+		if anualCop > 0 {
+			equiv = (anualCop + 6) / 12
+		}
+		res = append(res, PlanPublico{
+			Plan:                       d.plan,
+			Nombre:                     d.nombre,
+			MensualCop:                 int(m.Monto),
+			AnualCop:                   anualCop,
+			EquivalenteMensualAnualCop: equiv,
+			Entitlements:               EntitlementsDePlan(d.plan),
+		})
+	}
+	return res
 }
 
 // PlanPorProductoTienda resuelve plan+ciclo desde el producto comprado en

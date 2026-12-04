@@ -31,6 +31,7 @@ void main() {
       ],
       child: const CarMainApp(),
     ));
+    await tester.pumpAndSettle();
 
     expect(find.text('CarMain'), findsOneWidget);
   });

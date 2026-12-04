@@ -1,12 +1,9 @@
-import 'dart:io';
-
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 
 import '../../../models/propuesta_mecanico.dart';
 import '../../../models/vehiculo.dart';
@@ -15,6 +12,7 @@ import '../../../providers/sesiones_providers.dart';
 import '../../../providers/suscripcion_providers.dart';
 import '../../../theme/ios_theme.dart';
 import '../../../utils/formato.dart';
+import '../../../utils/media_storage.dart';
 import '../../../widgets/actualizar_km_dialog.dart';
 import '../../../widgets/compartir_vehiculo_sheet.dart';
 import '../../../widgets/eliminar_vehiculo_dialog.dart';
@@ -525,36 +523,25 @@ class _DetalleVehiculoScreenState extends ConsumerState<DetalleVehiculoScreen> {
       final picker = ImagePicker();
       final picked = await picker.pickImage(
         source: source,
-        maxWidth: 1280,
-        maxHeight: 960,
-        imageQuality: 85,
+        maxWidth: kIsWeb ? 960 : 1280,
+        maxHeight: kIsWeb ? 720 : 960,
+        imageQuality: kIsWeb ? 78 : 85,
       );
       if (picked == null) return;
 
-      final appDir = await getApplicationDocumentsDirectory();
-      final fotosDir = Directory(p.join(appDir.path, 'vehiculos_fotos'));
-      if (!await fotosDir.exists()) {
-        await fotosDir.create(recursive: true);
-      }
+      final savedRef = await guardarFotoLocal(
+        picked,
+        subcarpeta: 'vehiculos_fotos',
+        prefijoNombre: vehiculo.id,
+      );
 
-      final ext =
-          p.extension(picked.path).isEmpty ? '.jpg' : p.extension(picked.path);
-      final fileName =
-          '${vehiculo.id}_${DateTime.now().millisecondsSinceEpoch}$ext';
-      final targetPath = p.join(fotosDir.path, fileName);
-
-      final savedFile = await File(picked.path).copy(targetPath);
-
-      if (vehiculo.fotoPath != null && vehiculo.fotoPath != savedFile.path) {
-        try {
-          final fAnt = File(vehiculo.fotoPath!);
-          if (await fAnt.exists()) await fAnt.delete();
-        } catch (_) {}
+      if (vehiculo.fotoPath != null && vehiculo.fotoPath != savedRef) {
+        await eliminarFotoLocal(vehiculo.fotoPath);
       }
 
       await ref
           .read(repositoryProvider)
-          .actualizarFotoVehiculo(vehiculo.id, savedFile.path);
+          .actualizarFotoVehiculo(vehiculo.id, savedRef);
       ref.invalidate(vehiculosProvider);
       ref.invalidate(vehiculoProvider(vehiculo.id));
 
@@ -573,12 +560,7 @@ class _DetalleVehiculoScreenState extends ConsumerState<DetalleVehiculoScreen> {
   }
 
   Future<void> _eliminarFoto(BuildContext context, Vehiculo vehiculo) async {
-    if (vehiculo.fotoPath != null) {
-      try {
-        final f = File(vehiculo.fotoPath!);
-        if (await f.exists()) await f.delete();
-      } catch (_) {}
-    }
+    await eliminarFotoLocal(vehiculo.fotoPath);
     await ref.read(repositoryProvider).actualizarFotoVehiculo(vehiculo.id, null);
     ref.invalidate(vehiculosProvider);
     ref.invalidate(vehiculoProvider(vehiculo.id));
