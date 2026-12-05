@@ -11,8 +11,10 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -1046,4 +1048,105 @@ func cuentaIDDeToken(t *testing.T, store *cuentas.Store, token string) string {
 		t.Fatal("no se pudo resolver la cuenta del token")
 	}
 	return cuenta.ID
+}
+
+func TestRecuperacionPasswordConResendHTTPYGestionCuenta(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "")
+	codigosEnviados := make(chan string, 4)
+	resendFake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var payload struct {
+			Subject string `json:"subject"`
+		}
+		_ = json.Unmarshal(raw, &payload)
+		re := regexp.MustCompile(`\b(\d{6})\b`)
+		if m := re.FindStringSubmatch(payload.Subject); len(m) == 2 {
+			codigosEnviados <- m[1]
+		}
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprint(w, `{"id":"email-test-1"}`)
+	}))
+	defer resendFake.Close()
+
+	t.Setenv("RESEND_API_KEY", "re_test_123")
+	t.Setenv("RESEND_API_ENDPOINT", resendFake.URL)
+	t.Setenv("MAIL_FROM", "CarMain Test <no-reply@carmain.test>")
+	t.Setenv("ADMIN_EMAILS", "jefe@carmain.test")
+
+	store, _ := cuentas.NewStore("")
+	r := nuevoRouterConCuentas("secreta", seguridad.NewRateLimiter(1000, time.Minute), store)
+
+	// 1. Registrar cuenta y verificar admin dinámico por ADMIN_EMAILS.
+	tokAdmin := registrarYToken(t, r, "secreta", "jefe@carmain.test")
+	wAdmin := pedirConBearer(r, http.MethodGet, "/api/cuenta", "secreta", tokAdmin, "")
+	if wAdmin.Code != http.StatusOK || !strings.Contains(wAdmin.Body.String(), `"esAdmin":true`) {
+		t.Fatalf("cuenta admin esperada con esAdmin:true, got %d %s", wAdmin.Code, wAdmin.Body.String())
+	}
+
+	// 2. Registrar cuenta normal.
+	tokUser := registrarYToken(t, r, "secreta", "olvidadizo@carmain.test")
+
+	// 3. Anti-enumeración: correo inexistente responde 200 igual.
+	wNoExiste := pedirJSON(r, http.MethodPost, "/api/auth/recuperar/solicitar", "secreta",
+		`{"email":"nadie@carmain.test"}`)
+	if wNoExiste.Code != http.StatusOK {
+		t.Fatalf("solicitud a correo inexistente debe responder 200, got %d", wNoExiste.Code)
+	}
+
+	// 4. Solicitar recuperación real → Resend recibe código OTP.
+	wRec := pedirJSON(r, http.MethodPost, "/api/auth/recuperar/solicitar", "secreta",
+		`{"email":"olvidadizo@carmain.test"}`)
+	if wRec.Code != http.StatusOK {
+		t.Fatalf("solicitar recuperación falló: %d %s", wRec.Code, wRec.Body.String())
+	}
+	var otpReset string
+	select {
+	case otpReset = <-codigosEnviados:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Resend falso no recibió el código de recuperación")
+	}
+
+	// 5. Confirmar nueva contraseña → revoca tokUser y permite login nuevo.
+	wConf := pedirJSON(r, http.MethodPost, "/api/auth/recuperar/confirmar", "secreta",
+		fmt.Sprintf(`{"email":"olvidadizo@carmain.test","codigo":%q,"nuevaPassword":"NuevaClaveSegura1"}`, otpReset))
+	if wConf.Code != http.StatusOK {
+		t.Fatalf("confirmar reset falló: %d %s", wConf.Code, wConf.Body.String())
+	}
+	if wOld := pedirConBearer(r, http.MethodGet, "/api/cuenta", "secreta", tokUser, ""); wOld.Code != http.StatusUnauthorized {
+		t.Fatalf("token antiguo debía expirar tras reset (401), got %d", wOld.Code)
+	}
+	wLogin := pedirJSON(r, http.MethodPost, "/api/auth/login", "secreta",
+		`{"email":"olvidadizo@carmain.test","password":"NuevaClaveSegura1"}`)
+	if wLogin.Code != http.StatusOK {
+		t.Fatalf("login con nueva contraseña falló: %d %s", wLogin.Code, wLogin.Body.String())
+	}
+	var loginRes struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(wLogin.Body.Bytes(), &loginRes)
+
+	// 6. Actualizar nombre y cambiar contraseña autenticado.
+	wPatch := pedirConBearer(r, http.MethodPatch, "/api/cuenta", "secreta", loginRes.Token, `{"nombre":"Carlos M"}`)
+	if wPatch.Code != http.StatusOK || !strings.Contains(wPatch.Body.String(), `"Carlos M"`) {
+		t.Fatalf("PATCH /api/cuenta falló: %d %s", wPatch.Code, wPatch.Body.String())
+	}
+	wPass := pedirConBearer(r, http.MethodPost, "/api/cuenta/password", "secreta", loginRes.Token,
+		`{"passwordActual":"NuevaClaveSegura1","nuevaPassword":"ClaveSuperFinal2"}`)
+	if wPass.Code != http.StatusOK {
+		t.Fatalf("POST /api/cuenta/password falló: %d %s", wPass.Code, wPass.Body.String())
+	}
+
+	// 7. /api/cuenta/interes ya exige autenticación.
+	if wInt := pedirJSON(r, http.MethodPost, "/api/cuenta/interes", "secreta", `{"plan":"plus"}`); wInt.Code != http.StatusUnauthorized {
+		t.Fatalf("/api/cuenta/interes sin auth esperaba 401, got %d", wInt.Code)
+	}
+
+	// 8. Eliminar cuenta exige contraseña y revoca la sesión.
+	wDel := pedirConBearer(r, http.MethodDelete, "/api/cuenta", "secreta", loginRes.Token, `{"password":"ClaveSuperFinal2"}`)
+	if wDel.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/cuenta falló: %d %s", wDel.Code, wDel.Body.String())
+	}
+	if wAfter := pedirConBearer(r, http.MethodGet, "/api/cuenta", "secreta", loginRes.Token, ""); wAfter.Code != http.StatusUnauthorized {
+		t.Fatalf("tras eliminar cuenta debía responder 401, got %d", wAfter.Code)
+	}
 }

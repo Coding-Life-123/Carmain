@@ -1,6 +1,7 @@
 package cuentas
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -23,8 +24,12 @@ const (
 
 // Handler expone los endpoints de autenticación, cuentas y cupos.
 type Handler struct {
-	Store           *Store
+	Store            *Store
 	OnCerrarSesiones func(codigos []string)
+
+	// Mailer envía códigos OTP de recuperación/verificación (Resend o DevMailer).
+	// Si es nil, los envíos autenticados responden 503 y recuperación mantiene anti-enumeración.
+	Mailer Mailer
 
 	// Backups almacena los backups en la nube por cuenta (M-2 Plus).
 	// nil = función deshabilitada (503).
@@ -224,6 +229,299 @@ func (h *Handler) ObtenerCatalogoPlanesHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"planes": CatalogoPublicoPlanes(),
 	})
+}
+
+// ─────────────────── Recuperación de contraseña y gestión de cuenta ───────────────────
+
+type solicitarResetRequest struct {
+	Email string `json:"email" binding:"required"`
+}
+
+// SolicitarResetPasswordHandler maneja POST /api/auth/recuperar/solicitar.
+// Mantiene respuesta genérica 200 OK siempre (anti-enumeración de correos).
+func (h *Handler) SolicitarResetPasswordHandler(c *gin.Context) {
+	var req solicitarResetRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "correo electrónico requerido"})
+		return
+	}
+	if h == nil || h.Store == nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "almacén de cuentas no disponible"})
+		return
+	}
+
+	cuenta, codigo, existe, err := h.Store.SolicitarOTP(req.Email, PropositoResetPassword)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrEmailInvalido):
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		case errors.Is(err, ErrCooldownOTP):
+			// No revelar si el correo existe ni romper flujo: responder 200 genérico.
+			c.JSON(http.StatusOK, gin.H{
+				"ok":      true,
+				"mensaje": "Si el correo está registrado, enviaremos un código de recuperación en unos instantes.",
+			})
+			return
+		default:
+			log.Printf("[cuentas] error generando OTP de recuperación: %v", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "no se pudo procesar la solicitud"})
+			return
+		}
+	}
+
+	if existe {
+		if h.Mailer == nil {
+			log.Printf("[cuentas] ADVERTENCIA: recuperación solicitada para cuenta=%s pero Mailer (RESEND_API_KEY) no está configurado", cuenta.ID)
+		} else {
+			mailer := h.Mailer
+			go func(emailDestino, nombreDestino, otp string) {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				if errMail := mailer.EnviarCodigoRecuperacion(ctx, emailDestino, nombreDestino, otp, int(ttlCodigoOTP.Minutes())); errMail != nil {
+					log.Printf("[cuentas] error enviando correo de recuperación (%s): %v", mailer.Nombre(), errMail)
+				}
+			}(cuenta.Email, cuenta.Nombre, codigo)
+		}
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"ok":      true,
+		"mensaje": "Si el correo está registrado, enviaremos un código de recuperación en unos instantes.",
+	})
+}
+
+type confirmarResetRequest struct {
+	Email         string `json:"email" binding:"required"`
+	Codigo        string `json:"codigo" binding:"required"`
+	NuevaPassword string `json:"nuevaPassword" binding:"required"`
+}
+
+// ConfirmarResetPasswordHandler maneja POST /api/auth/recuperar/confirmar.
+func (h *Handler) ConfirmarResetPasswordHandler(c *gin.Context) {
+	var req confirmarResetRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "correo, código y nueva contraseña requeridos"})
+		return
+	}
+
+	cuentaID, err := h.Store.ConfirmarResetPassword(req.Email, req.Codigo, req.NuevaPassword)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrPasswordCorta), errors.Is(err, ErrPasswordMuyLarga):
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		case errors.Is(err, ErrCodigoOTPInvalido):
+			c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error(), "code": "INVALID_OTP"})
+		default:
+			log.Printf("[cuentas] error confirmando reset password: %v", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "no se pudo actualizar la contraseña"})
+		}
+		return
+	}
+
+	revocadasTaller := shared.Sesiones.RevocarTodasPorCuenta(cuentaID)
+	if len(revocadasTaller) > 0 && h.OnCerrarSesiones != nil {
+		h.OnCerrarSesiones(revocadasTaller)
+	}
+	log.Printf("[audit] reset_password cuenta=%s sesiones_taller_revocadas=%d", cuentaID, len(revocadasTaller))
+
+	c.JSON(http.StatusOK, gin.H{
+		"ok":      true,
+		"mensaje": "Contraseña actualizada. Inicia sesión con tu nueva clave.",
+	})
+}
+
+// EnviarVerificacionEmailHandler maneja POST /api/auth/verificacion/enviar.
+func (h *Handler) EnviarVerificacionEmailHandler(c *gin.Context) {
+	cuenta, ok := DesdeContext(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "sesión inválida"})
+		return
+	}
+	if cuenta.EmailVerificado {
+		c.JSON(http.StatusOK, gin.H{"ok": true, "yaVerificado": true})
+		return
+	}
+	if h.Mailer == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{
+			"error": "El envío de correos no está configurado en este servidor.",
+			"code":  "MAILER_NO_CONFIGURADO",
+		})
+		return
+	}
+
+	actual, codigo, existe, err := h.Store.SolicitarOTP(cuenta.Email, PropositoVerificarEmail)
+	if err != nil {
+		if errors.Is(err, ErrCooldownOTP) {
+			c.JSON(http.StatusTooManyRequests, gin.H{"error": err.Error(), "code": "OTP_COOLDOWN"})
+			return
+		}
+		log.Printf("[cuentas] error solicitando verificación email: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "no se pudo generar el código"})
+		return
+	}
+	if !existe {
+		c.JSON(http.StatusNotFound, gin.H{"error": "cuenta no encontrada"})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	defer cancel()
+	if err := h.Mailer.EnviarCodigoVerificacion(ctx, actual.Email, actual.Nombre, codigo, int(ttlCodigoOTP.Minutes())); err != nil {
+		log.Printf("[cuentas] error enviando verificación (%s): %v", h.Mailer.Nombre(), err)
+		c.JSON(http.StatusBadGateway, gin.H{"error": "no se pudo enviar el correo de verificación"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+type confirmarVerificacionRequest struct {
+	Codigo string `json:"codigo" binding:"required"`
+}
+
+// ConfirmarVerificacionEmailHandler maneja POST /api/auth/verificacion/confirmar.
+func (h *Handler) ConfirmarVerificacionEmailHandler(c *gin.Context) {
+	cuenta, ok := DesdeContext(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "sesión inválida"})
+		return
+	}
+	var req confirmarVerificacionRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "código requerido"})
+		return
+	}
+
+	actualizada, err := h.Store.ConfirmarVerificacionEmail(cuenta.ID, req.Codigo)
+	if err != nil {
+		if errors.Is(err, ErrCodigoOTPInvalido) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error(), "code": "INVALID_OTP"})
+			return
+		}
+		log.Printf("[cuentas] error confirmando verificación email: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "no se pudo verificar el correo"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"cuenta": actualizada})
+}
+
+type actualizarCuentaRequest struct {
+	Nombre string `json:"nombre" binding:"required"`
+}
+
+// ActualizarCuentaHandler maneja PATCH /api/cuenta para actualizar perfil (nombre).
+func (h *Handler) ActualizarCuentaHandler(c *gin.Context) {
+	cuenta, ok := DesdeContext(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "sesión inválida"})
+		return
+	}
+	var req actualizarCuentaRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "nombre requerido"})
+		return
+	}
+
+	actualizada, err := h.Store.ActualizarNombre(cuenta.ID, req.Nombre)
+	if err != nil {
+		if errors.Is(err, ErrNombreInvalido) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		log.Printf("[cuentas] error actualizando perfil: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "no se pudo actualizar el perfil"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"cuenta": actualizada})
+}
+
+type cambiarPasswordRequest struct {
+	PasswordActual string `json:"passwordActual" binding:"required"`
+	NuevaPassword  string `json:"nuevaPassword" binding:"required"`
+}
+
+// CambiarPasswordHandler maneja POST /api/cuenta/password.
+func (h *Handler) CambiarPasswordHandler(c *gin.Context) {
+	cuenta, ok := DesdeContext(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "sesión inválida"})
+		return
+	}
+	var req cambiarPasswordRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "contraseña actual y nueva requeridas"})
+		return
+	}
+
+	tokenActual, _ := c.Get(ctxTokenKey)
+	tokStr, _ := tokenActual.(string)
+	revocadas, err := h.Store.CambiarPassword(cuenta.ID, req.PasswordActual, req.NuevaPassword, tokStr)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrPasswordActualIncorrecta):
+			c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error(), "code": "INVALID_PASSWORD"})
+		case errors.Is(err, ErrPasswordCorta), errors.Is(err, ErrPasswordMuyLarga):
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		default:
+			log.Printf("[cuentas] error cambiando contraseña: %v", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "no se pudo cambiar la contraseña"})
+		}
+		return
+	}
+
+	log.Printf("[audit] cambio_password cuenta=%s otras_sesiones_revocadas=%d", cuenta.ID, revocadas)
+	c.JSON(http.StatusOK, gin.H{
+		"ok":                     true,
+		"otrasSesionesRevocadas": revocadas,
+	})
+}
+
+type eliminarCuentaRequest struct {
+	Password string `json:"password" binding:"required"`
+}
+
+// EliminarCuentaHandler maneja DELETE /api/cuenta (baja definitiva con confirmación de contraseña).
+func (h *Handler) EliminarCuentaHandler(c *gin.Context) {
+	cuenta, ok := DesdeContext(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "sesión inválida"})
+		return
+	}
+	var req eliminarCuentaRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "contraseña requerida para confirmar"})
+		return
+	}
+
+	if err := h.Store.EliminarCuenta(cuenta.ID, req.Password); err != nil {
+		if errors.Is(err, ErrPasswordActualIncorrecta) {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error(), "code": "INVALID_PASSWORD"})
+			return
+		}
+		log.Printf("[cuentas] error eliminando cuenta %s: %v", cuenta.ID, err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "no se pudo eliminar la cuenta"})
+		return
+	}
+
+	// Best-effort: cancelar suscripción Mercado Pago si existía, limpiar backup y sesiones taller.
+	if cuenta.Suscripcion != nil &&
+		cuenta.Suscripcion.Proveedor == ProveedorMercadoPago &&
+		cuenta.Suscripcion.PreapprovalID != "" &&
+		h.Pagos != nil && h.Pagos.Configurado() {
+		if err := h.Pagos.CancelarSuscripcion(cuenta.Suscripcion.PreapprovalID); err != nil {
+			log.Printf("[cuentas] advertencia cancelando MP al eliminar cuenta %s: %v", cuenta.ID, err)
+		}
+	}
+	if h.Backups != nil {
+		_ = h.Backups.Eliminar(cuenta.ID)
+	}
+	revocadasTaller := shared.Sesiones.RevocarTodasPorCuenta(cuenta.ID)
+	if len(revocadasTaller) > 0 && h.OnCerrarSesiones != nil {
+		h.OnCerrarSesiones(revocadasTaller)
+	}
+
+	log.Printf("[audit] cuenta_eliminada cuenta=%s", cuenta.ID)
+	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
 type registrarVehiculoRequest struct {

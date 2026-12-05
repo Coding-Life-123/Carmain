@@ -10,6 +10,7 @@ import 'package:car_main/models/plan_suscripcion.dart';
 import 'package:car_main/models/vehiculo.dart';
 import 'package:car_main/providers/providers.dart';
 import 'package:car_main/providers/suscripcion_providers.dart';
+import 'package:car_main/screens/cuenta/recuperar_password_sheet.dart';
 import 'package:car_main/screens/garage/garaje_sidebar.dart';
 import 'package:car_main/screens/planes/planes_screen.dart';
 import 'package:car_main/services/api_client.dart';
@@ -332,9 +333,183 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Mi Plan · Gratis'), findsOneWidget);
+      expect(find.byTooltip('Mi Cuenta'), findsOneWidget);
       expect(find.text('Nuevo vehículo (Límite 1/1)'), findsOneWidget);
     });
   });
+
+  group('Cuenta admin, migración local y recuperación OTP', () {
+    test('CuentaUsuario parsea esAdmin y emailVerificado correctamente', () {
+      final admin = CuentaUsuario.fromJson({
+        'id': 'adm-1',
+        'email': 'admin@carmain.app',
+        'nombre': 'Admin',
+        'emailVerificado': true,
+        'esAdmin': true,
+        'plan': 'taller_pro',
+        'ciclo': 'anual',
+        'vehiculoIds': const [],
+        'entitlements': {
+          'maxVehiculos': 0,
+          'maxSesionesActivas': 0,
+          'maxConsultasIaMes': 999999,
+          'backupNube': true,
+          'reportePdf': true,
+          'alertasSwapCompletas': true,
+          'selloTaller': true,
+        },
+      });
+      expect(admin.esAdmin, isTrue);
+      expect(admin.emailVerificado, isTrue);
+      expect(admin.entitlements.maxVehiculos, isNull);
+      expect(admin.entitlements.maxSesionesActivas, isNull);
+      expect(admin.entitlements.iaHabilitada, isTrue);
+    });
+
+    test('Login migra vehículos locales previos y aísla cuentas distintas',
+        () async {
+      final prefs = await SharedPreferences.getInstance();
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+
+      final repo = VehiculoRepository(db);
+      await repo.saveVehiculo(_vehiculoPrueba('v-local-1'));
+
+      final spy = _ApiSpyCuenta();
+      final container = ProviderContainer(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          databaseProvider.overrideWithValue(db),
+          apiClientProvider.overrideWithValue(spy),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      // 1. Primer login con cuenta A reclama v-local-1.
+      final cuentaA = await container
+          .read(cuentaActualProvider.notifier)
+          .iniciarSesion(email: 'a@carmain.app', password: 'Password123');
+      expect(cuentaA.id, 'acc-a');
+      expect(spy.vehiculosRegistrados, contains('v-local-1'));
+      final vMigrado = await repo.getVehiculo('v-local-1');
+      expect(vMigrado?.propietarioId, 'acc-a');
+
+      // 2. Login con cuenta B limpia los datos de cuenta A para no mezclarlos.
+      spy.proximaCuentaId = 'acc-b';
+      await container
+          .read(cuentaActualProvider.notifier)
+          .iniciarSesion(email: 'b@carmain.app', password: 'Password123');
+      expect(await repo.getAllVehiculos(), isEmpty);
+    });
+
+    testWidgets('RecuperarPasswordSheet ejecuta flujo en 2 pasos',
+        (tester) async {
+      final spy = _ApiSpyCuenta();
+      String? emailDevuelto;
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            apiClientProvider.overrideWithValue(spy),
+          ],
+          child: MaterialApp(
+            theme: buildCarMainTheme(Brightness.light),
+            home: Builder(
+              builder: (ctx) => Scaffold(
+                body: Center(
+                  child: ElevatedButton(
+                    onPressed: () async {
+                      emailDevuelto = await RecuperarPasswordSheet.mostrar(ctx);
+                    },
+                    child: const Text('Abrir'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Abrir'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+          find.byType(TextFormField).first, 'user@carmain.app');
+      await tester.tap(find.text('Enviar código de recuperación'));
+      await tester.pumpAndSettle();
+
+      expect(spy.ultimoEmailResetSolicitado, 'user@carmain.app');
+      expect(find.text('Ingresa tu código'), findsOneWidget);
+
+      final campos = find.byType(TextFormField);
+      await tester.enterText(campos.at(0), '654321');
+      await tester.enterText(campos.at(1), 'ClaveNueva123');
+      await tester.enterText(campos.at(2), 'ClaveNueva123');
+      await tester.tap(find.text('Guardar nueva contraseña'));
+      await tester.pumpAndSettle();
+
+      expect(spy.ultimoCodigoConfirmado, '654321');
+      expect(emailDevuelto, 'user@carmain.app');
+    });
+  });
+}
+
+class _ApiSpyCuenta extends ApiClient {
+  _ApiSpyCuenta() : super(baseUrl: 'http://localhost:8080');
+
+  String proximaCuentaId = 'acc-a';
+  final List<String> vehiculosRegistrados = [];
+  String? ultimoEmailResetSolicitado;
+  String? ultimoCodigoConfirmado;
+
+  @override
+  Future<({String token, CuentaUsuario cuenta})> loginCuenta({
+    required String email,
+    required String password,
+  }) async {
+    return (
+      token: 'tok-$proximaCuentaId',
+      cuenta: CuentaUsuario(
+        id: proximaCuentaId,
+        email: email,
+        nombre: 'Test',
+        emailVerificado: true,
+        plan: TipoPlanSuscripcion.gratis,
+        ciclo: CicloFacturacion.mensual,
+        vehiculoIds: const [],
+        entitlements: EntitlementsPlan.porPlan(TipoPlanSuscripcion.gratis),
+      ),
+    );
+  }
+
+  @override
+  Future<CuentaUsuario> registrarVehiculoEnCuenta(String vehiculoId) async {
+    vehiculosRegistrados.add(vehiculoId);
+    return CuentaUsuario(
+      id: proximaCuentaId,
+      email: 'a@carmain.app',
+      nombre: 'Test',
+      emailVerificado: true,
+      plan: TipoPlanSuscripcion.gratis,
+      ciclo: CicloFacturacion.mensual,
+      vehiculoIds: List.of(vehiculosRegistrados),
+      entitlements: EntitlementsPlan.porPlan(TipoPlanSuscripcion.gratis),
+    );
+  }
+
+  @override
+  Future<void> solicitarRecuperacionPassword(String email) async {
+    ultimoEmailResetSolicitado = email;
+  }
+
+  @override
+  Future<void> confirmarRecuperacionPassword({
+    required String email,
+    required String codigo,
+    required String nuevaPassword,
+  }) async {
+    ultimoCodigoConfirmado = codigo;
+  }
 }
 
 class _ApiSpyPlan extends ApiClient {

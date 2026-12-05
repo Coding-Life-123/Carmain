@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:car_main/database/database.dart';
 import 'package:car_main/main.dart';
 import 'package:car_main/models/componente.dart';
@@ -6,7 +8,10 @@ import 'package:car_main/models/plan_mantenimiento.dart';
 import 'package:car_main/models/vehiculo.dart';
 import 'package:car_main/providers/providers.dart';
 import 'package:car_main/providers/sesiones_providers.dart';
+import 'package:car_main/providers/suscripcion_providers.dart';
+import 'package:car_main/screens/cuenta/bienvenida_auth_screen.dart';
 import 'package:car_main/screens/detalle_vehiculo/detalle_vehiculo_screen.dart';
+import 'package:car_main/screens/garage/garage_shell_screen.dart';
 import 'package:car_main/screens/garage/garaje_sidebar.dart';
 import 'package:car_main/theme/ios_theme.dart';
 import 'package:car_main/widgets/ios_components.dart';
@@ -34,6 +39,52 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('CarMain'), findsOneWidget);
+    expect(find.byType(BienvenidaAuthScreen), findsOneWidget);
+    expect(find.text('¿Olvidaste tu contraseña?'), findsOneWidget);
+    expect(find.byType(GarageShellScreen), findsNothing);
+  });
+
+  testWidgets('AuthGate entra a GarageShellScreen cuando hay cuenta y token',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+
+    final cuentaJson = jsonEncode({
+      'id': 'acc-1',
+      'email': 'admin@carmain.app',
+      'nombre': 'Admin',
+      'emailVerificado': true,
+      'esAdmin': true,
+      'plan': 'taller_pro',
+      'ciclo': 'anual',
+      'vehiculoIds': <String>[],
+      'entitlements': {
+        'maxVehiculos': 0,
+        'maxSesionesActivas': 0,
+        'maxConsultasIaMes': 999999,
+        'backupNube': true,
+        'reportePdf': true,
+        'alertasSwapCompletas': true,
+        'selloTaller': true,
+      },
+    });
+
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(prefs),
+        databaseProvider.overrideWithValue(db),
+        conexionServidorProvider.overrideWith((ref) => Future.value(true)),
+        initialAuthTokenProvider.overrideWithValue('tok-valido'),
+        initialCuentaCacheProvider.overrideWithValue(cuentaJson),
+      ],
+      child: const CarMainApp(),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(GarageShellScreen), findsOneWidget);
+    expect(find.byType(BienvenidaAuthScreen), findsNothing);
   });
 
   testWidgets('Abre directamente el último vehículo activo con km y estado',
@@ -111,9 +162,20 @@ void main() {
       ],
     );
 
+    final cuentaJson = jsonEncode({
+      'id': 'acc-test',
+      'email': 'test@carmain.app',
+      'nombre': 'Tester',
+      'plan': 'plus',
+      'ciclo': 'mensual',
+      'vehiculoIds': ['v-1', 'v-2'],
+    });
+
     await tester.pumpWidget(ProviderScope(
       overrides: [
         sharedPreferencesProvider.overrideWithValue(prefs),
+        initialAuthTokenProvider.overrideWithValue('tok-test'),
+        initialCuentaCacheProvider.overrideWithValue(cuentaJson),
         conexionServidorProvider.overrideWith((ref) => Future.value(true)),
         vehiculosProvider.overrideWith((ref) => Future.value([vehiculo1, vehiculo2])),
         planProvider('v-1').overrideWith((ref) => Future.value(planV1)),

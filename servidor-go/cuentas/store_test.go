@@ -1,6 +1,7 @@
 package cuentas
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -282,5 +283,148 @@ func TestBuscarPorPreapprovalYPagosProcesados(t *testing.T) {
 	s.MarcarPagoProcesado("pago-x", time.Now().UTC())
 	if !s.PagoYaProcesado("pago-x") {
 		t.Fatal("pago marcado debe estar procesado")
+	}
+}
+
+func TestAdminSinLimitesYAdminEmails(t *testing.T) {
+	s, err := NewStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	admin, err := s.AsegurarCuentaAdmin("admin@carmain.app", "clave1234", "Admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !admin.EsAdmin || admin.Entitlements.MaxVehiculos != 0 || admin.Entitlements.MaxSesionesActivas != 0 || admin.Entitlements.MaxConsultasIAMes < 100000 {
+		t.Fatalf("admin sin límites inesperado: %+v", admin)
+	}
+	for i := 1; i <= 60; i++ {
+		if _, err := s.RegistrarVehiculo(admin.ID, fmt.Sprintf("v-%d", i)); err != nil {
+			t.Fatalf("admin no debía bloquear vehículo %d: %v", i, err)
+		}
+	}
+	if _, _, ok := s.PuedeConsultarIA(admin.ID); !ok {
+		t.Fatal("admin debe tener IA ilimitada")
+	}
+
+	// Usuario gratis promovido por ADMIN_EMAILS.
+	cUser, _, err := s.Registrar("owner@test.dev", "clave1234", "Owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetAdminEmails([]string{"owner@test.dev"})
+	promovida, err := s.CuentaPorID(cUser.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !promovida.EsAdmin || promovida.Entitlements.MaxVehiculos != 0 || !promovida.Entitlements.SelloTaller {
+		t.Fatalf("ADMIN_EMAILS no promocionó cuenta: %+v", promovida)
+	}
+}
+
+func TestRecuperacionPasswordYVerificacionOTP(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewStore(filepath.Join(dir, "cuentas.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c, tokInicial, err := s.Registrar("rec@test.dev", "ClaveInicial1", "Rec")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.EmailVerificado {
+		t.Fatal("cuenta nueva debe iniciar con EmailVerificado=false")
+	}
+
+	// Anti-enumeración: correo inexistente retorna ok=false, err=nil.
+	if _, _, existe, err := s.SolicitarOTP("noexiste@test.dev", PropositoResetPassword); err != nil || existe {
+		t.Fatalf("correo inexistente esperaba (false, nil), got (%v, %v)", existe, err)
+	}
+
+	// Emisión válida + cooldown 60s.
+	_, codigo, existe, err := s.SolicitarOTP("rec@test.dev", PropositoResetPassword)
+	if err != nil || !existe || len(codigo) != 6 {
+		t.Fatalf("SolicitarOTP falló: existe=%v len=%d err=%v", existe, len(codigo), err)
+	}
+	if _, _, _, err := s.SolicitarOTP("rec@test.dev", PropositoResetPassword); err != ErrCooldownOTP {
+		t.Fatalf("esperaba ErrCooldownOTP en segundo envío inmediato, got %v", err)
+	}
+
+	// 5 intentos fallidos invalidan el OTP aunque el 6º use el código real.
+	for i := 0; i < maxIntentosOTP; i++ {
+		if _, err := s.ConfirmarResetPassword("rec@test.dev", "000000", "NuevaClave99"); err != ErrCodigoOTPInvalido {
+			t.Fatalf("intento %d esperaba ErrCodigoOTPInvalido, got %v", i+1, err)
+		}
+	}
+	if _, err := s.ConfirmarResetPassword("rec@test.dev", codigo, "NuevaClave99"); err != ErrCodigoOTPInvalido {
+		t.Fatalf("tras 5 fallos el OTP debía quedar invalidado, got %v", err)
+	}
+
+	// Reiniciar cooldown en test y confirmar reset válido: revoca token previo.
+	s.mu.Lock()
+	delete(s.tokensOTP, otpKey(PropositoResetPassword, "rec@test.dev"))
+	s.mu.Unlock()
+	_, codigo2, existe, err := s.SolicitarOTP("rec@test.dev", PropositoResetPassword)
+	if err != nil || !existe {
+		t.Fatal(err)
+	}
+	cuentaID, err := s.ConfirmarResetPassword("rec@test.dev", codigo2, "NuevaClave99")
+	if err != nil || cuentaID != c.ID {
+		t.Fatalf("ConfirmarResetPassword falló: id=%s err=%v", cuentaID, err)
+	}
+	if _, ok := s.ValidarToken(tokInicial); ok {
+		t.Fatal("el reset de contraseña debía revocar los tokens Bearer previos")
+	}
+	if _, _, err := s.Login("rec@test.dev", "NuevaClave99"); err != nil {
+		t.Fatalf("login con nueva contraseña falló: %v", err)
+	}
+}
+
+func TestGestionPerfilCambioPasswordYEliminacion(t *testing.T) {
+	s, err := NewStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, tok1, err := s.Registrar("perfil@test.dev", "ClaveUno123", "Nombre Uno")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, tok2, err := s.Login("perfil@test.dev", "ClaveUno123")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	act, err := s.ActualizarNombre(c.ID, "Nombre Actualizado")
+	if err != nil || act.Nombre != "Nombre Actualizado" {
+		t.Fatalf("ActualizarNombre inesperado: %+v err=%v", act, err)
+	}
+
+	if _, err := s.CambiarPassword(c.ID, "Incorrecta", "ClaveDos123", tok1); err != ErrPasswordActualIncorrecta {
+		t.Fatalf("contraseña actual incorrecta debía fallar, got %v", err)
+	}
+	revocadas, err := s.CambiarPassword(c.ID, "ClaveUno123", "ClaveDos123", tok1)
+	if err != nil || revocadas != 1 {
+		t.Fatalf("CambiarPassword esperaba 1 revocada sin err, got (%d, %v)", revocadas, err)
+	}
+	if _, ok := s.ValidarToken(tok1); !ok {
+		t.Fatal("el token de la sesión actual debía seguir vigente")
+	}
+	if _, ok := s.ValidarToken(tok2); ok {
+		t.Fatal("el token de la otra sesión debía quedar revocado")
+	}
+
+	if err := s.EliminarCuenta(c.ID, "ClaveUno123"); err != ErrPasswordActualIncorrecta {
+		t.Fatalf("EliminarCuenta con clave incorrecta debía fallar, got %v", err)
+	}
+	if err := s.EliminarCuenta(c.ID, "ClaveDos123"); err != nil {
+		t.Fatalf("EliminarCuenta válida falló: %v", err)
+	}
+	if s.ExisteEmail("perfil@test.dev") {
+		t.Fatal("la cuenta eliminada no debe seguir existiendo")
+	}
+	if _, ok := s.ValidarToken(tok1); ok {
+		t.Fatal("los tokens de cuenta eliminada deben quedar revocados")
 	}
 }

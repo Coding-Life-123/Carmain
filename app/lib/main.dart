@@ -1,4 +1,3 @@
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -9,6 +8,7 @@ import 'providers/notificaciones_providers.dart';
 import 'providers/providers.dart';
 import 'providers/suscripcion_providers.dart';
 import 'screens/crear_vehiculo/crear_vehiculo_screen.dart';
+import 'screens/cuenta/bienvenida_auth_screen.dart';
 import 'screens/detalle_vehiculo/detalle_vehiculo_screen.dart';
 import 'screens/garage/garage_shell_screen.dart';
 import 'screens/registrar_mantenimiento/registrar_mantenimiento_screen.dart';
@@ -207,7 +207,7 @@ class _CarMainAppState extends ConsumerState<CarMainApp> {
       ],
       theme: buildCarMainTheme(Brightness.light),
       darkTheme: buildCarMainTheme(Brightness.dark),
-      home: const GarageShellScreen(),
+      home: const AuthGate(),
       routes: {
         '/crear-vehiculo': (_) => const CrearVehiculoScreen(),
       },
@@ -230,5 +230,23 @@ class _CarMainAppState extends ConsumerState<CarMainApp> {
         return null;
       },
     );
+  }
+}
+
+/// Gate raíz de la aplicación: impide acceder al garaje sin cuenta autenticada.
+class AuthGate extends ConsumerWidget {
+  const AuthGate({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final cuenta = ref.watch(cuentaActualProvider);
+    final token = ref.watch(authTokenProvider);
+    final autenticado =
+        cuenta != null && token != null && token.isNotEmpty;
+
+    if (!autenticado) {
+      return const BienvenidaAuthScreen();
+    }
+    return const GarageShellScreen();
   }
 }

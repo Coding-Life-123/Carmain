@@ -30,6 +30,7 @@ class ApiClient {
     String? authToken,
     Duration connectTimeout = const Duration(seconds: 4),
     HttpClientAdapter? adapter,
+    VoidCallback? onSesionExpirada,
   })  : _apiKey = (apiKey == null || apiKey.isEmpty) ? null : apiKey,
         _authToken = (authToken == null || authToken.isEmpty) ? null : authToken,
         _dio = Dio(BaseOptions(
@@ -49,6 +50,19 @@ class ApiClient {
       _dio.options.headers['Authorization'] = 'Bearer $_authToken';
     }
     if (adapter != null) _dio.httpClientAdapter = adapter;
+    if (onSesionExpirada != null) {
+      _dio.interceptors.add(InterceptorsWrapper(
+        onError: (err, handler) {
+          if (err.response?.statusCode == 401) {
+            final data = err.response?.data;
+            if (data is Map && data['code'] == 'AUTH_REQUIRED') {
+              onSesionExpirada();
+            }
+          }
+          handler.next(err);
+        },
+      ));
+    }
     if (kDebugMode) {
       // Nunca loguear headers ni bodies sensibles (Authorization, X-Api-Key, etc.).
       _dio.interceptors.add(LogInterceptor(
@@ -334,6 +348,87 @@ class ApiClient {
   /// Cierra la sesión actual en el backend.
   Future<void> logoutCuenta() async {
     await _dio.post('/api/auth/logout');
+  }
+
+  /// Solicita un código OTP de 6 dígitos para restablecer la contraseña.
+  Future<void> solicitarRecuperacionPassword(String email) async {
+    await _dio.post('/api/auth/recuperar/solicitar', data: {
+      'email': email.trim(),
+    });
+  }
+
+  /// Confirma el código OTP y establece la nueva contraseña (revoca sesiones previas).
+  Future<void> confirmarRecuperacionPassword({
+    required String email,
+    required String codigo,
+    required String nuevaPassword,
+  }) async {
+    await _dio.post('/api/auth/recuperar/confirmar', data: {
+      'email': email.trim(),
+      'codigo': codigo.trim(),
+      'nuevaPassword': nuevaPassword,
+    });
+  }
+
+  /// Envía un código OTP de verificación al correo de la cuenta autenticada.
+  /// Retorna `true` si el correo ya estaba verificado.
+  Future<bool> enviarVerificacionEmail() async {
+    final response = await _dio.post('/api/auth/verificacion/enviar');
+    final data = response.data;
+    return data is Map && data['yaVerificado'] == true;
+  }
+
+  /// Confirma el código de verificación de correo y devuelve la cuenta actualizada.
+  Future<CuentaUsuario> confirmarVerificacionEmail(String codigo) async {
+    final response = await _dio.post('/api/auth/verificacion/confirmar', data: {
+      'codigo': codigo.trim(),
+    });
+    final data = Map<String, dynamic>.from(response.data as Map);
+    return CuentaUsuario.fromJson(
+        Map<String, dynamic>.from(data['cuenta'] as Map));
+  }
+
+  /// Actualiza el nombre visible de la cuenta autenticada.
+  Future<CuentaUsuario> actualizarNombreCuenta(String nombre) async {
+    final response = await _dio.patch('/api/cuenta', data: {
+      'nombre': nombre.trim(),
+    });
+    final data = Map<String, dynamic>.from(response.data as Map);
+    return CuentaUsuario.fromJson(
+        Map<String, dynamic>.from(data['cuenta'] as Map));
+  }
+
+  /// Cambia la contraseña verificando la actual y revoca otras sesiones.
+  Future<int> cambiarPassword({
+    required String passwordActual,
+    required String nuevaPassword,
+  }) async {
+    final response = await _dio.post('/api/cuenta/password', data: {
+      'passwordActual': passwordActual,
+      'nuevaPassword': nuevaPassword,
+    });
+    final data = response.data;
+    if (data is Map && data['otrasSesionesRevocadas'] is int) {
+      return data['otrasSesionesRevocadas'] as int;
+    }
+    return 0;
+  }
+
+  /// Revoca todas las sesiones Bearer y sesiones de taller activas de la cuenta.
+  Future<int> cerrarTodasSesiones() async {
+    final response = await _dio.delete('/api/cuenta/sesiones');
+    final data = response.data;
+    if (data is Map && data['tokensRevocados'] is int) {
+      return data['tokensRevocados'] as int;
+    }
+    return 0;
+  }
+
+  /// Elimina definitivamente la cuenta actual tras confirmar contraseña.
+  Future<void> eliminarCuenta({required String password}) async {
+    await _dio.delete('/api/cuenta', data: {
+      'password': password,
+    });
   }
 
   /// Obtiene los datos, plan y cupos actualizados de la cuenta autenticada.

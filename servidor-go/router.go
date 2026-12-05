@@ -93,13 +93,18 @@ func nuevoRouterConCuentas(apiKey string, rl *seguridad.RateLimiter, store *cuen
 	// configurado — los endpoints responden 503 en ese caso.
 	ch.Pagos = pagos.DesdeEnv()
 	ch.GooglePlay = pagos.GooglePlayDesdeEnv()
+	ch.Mailer = cuentas.MailerDesdeEnv()
 
 	rlSesion := seguridad.NewRateLimiter(30, time.Minute)
 	rlRegistro := seguridad.NewRateLimiter(10, time.Hour)
+	rlRecuperacion := seguridad.NewRateLimiter(6, 15*time.Minute)
 	rlGlobal := seguridad.NewRateLimiter(300, time.Minute)
 
 	shared.Sesiones.IniciarLimpiadorPeriodico(5 * time.Minute)
 	if store != nil {
+		if admins := cuentas.AdminEmailsDesdeEnv(); len(admins) > 0 {
+			store.SetAdminEmails(admins)
+		}
 		store.IniciarLimpiadorPeriodico(15 * time.Minute)
 	}
 
@@ -169,7 +174,44 @@ func nuevoRouterConCuentas(apiKey string, rl *seguridad.RateLimiter, store *cuen
 			ch.LoginHandler,
 		)
 		api.POST("/auth/logout", ch.MiddlewareRequerido(), ch.LogoutHandler)
+		api.POST("/auth/recuperar/solicitar",
+			seguridad.MaxBodyBytesMiddleware(4<<10),
+			rlRecuperacion.Middleware(),
+			ch.SolicitarResetPasswordHandler,
+		)
+		api.POST("/auth/recuperar/confirmar",
+			seguridad.MaxBodyBytesMiddleware(4<<10),
+			rlRecuperacion.Middleware(),
+			ch.ConfirmarResetPasswordHandler,
+		)
+		api.POST("/auth/verificacion/enviar",
+			rlRecuperacion.Middleware(),
+			ch.MiddlewareRequerido(),
+			ch.EnviarVerificacionEmailHandler,
+		)
+		api.POST("/auth/verificacion/confirmar",
+			seguridad.MaxBodyBytesMiddleware(4<<10),
+			ch.MiddlewareRequerido(),
+			ch.ConfirmarVerificacionEmailHandler,
+		)
 		api.GET("/cuenta", ch.MiddlewareRequerido(), ch.ObtenerCuentaHandler)
+		api.PATCH("/cuenta",
+			seguridad.MaxBodyBytesMiddleware(4<<10),
+			ch.MiddlewareRequerido(),
+			ch.ActualizarCuentaHandler,
+		)
+		api.POST("/cuenta/password",
+			seguridad.MaxBodyBytesMiddleware(4<<10),
+			rlSesion.Middleware(),
+			ch.MiddlewareRequerido(),
+			ch.CambiarPasswordHandler,
+		)
+		api.DELETE("/cuenta",
+			seguridad.MaxBodyBytesMiddleware(4<<10),
+			rlSesion.Middleware(),
+			ch.MiddlewareRequerido(),
+			ch.EliminarCuentaHandler,
+		)
 		api.DELETE("/cuenta/sesiones", ch.MiddlewareRequerido(), ch.CerrarTodasSesionesHandler)
 		api.POST("/cuenta/vehiculos",
 			seguridad.MaxBodyBytesMiddleware(8<<10),
@@ -180,7 +222,7 @@ func nuevoRouterConCuentas(apiKey string, rl *seguridad.RateLimiter, store *cuen
 		api.POST("/cuenta/interes",
 			seguridad.MaxBodyBytesMiddleware(8<<10),
 			rlRegistro.Middleware(),
-			ch.MiddlewareOpcional(),
+			ch.MiddlewareRequerido(),
 			ch.RegistrarInteresHandler,
 		)
 

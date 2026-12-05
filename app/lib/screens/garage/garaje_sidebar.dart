@@ -17,6 +17,7 @@ import '../../utils/formato.dart';
 import '../../widgets/estado_plan.dart';
 import '../../widgets/ios_components.dart';
 import '../../widgets/vehiculo_avatar.dart';
+import '../cuenta/cuenta_screen.dart';
 import '../planes/planes_screen.dart';
 
 /// Filtro de estado de vehículos en el menú lateral de garaje.
@@ -148,6 +149,21 @@ class _GarajeSidebarState extends ConsumerState<GarajeSidebar> {
                     onTap: () {
                       HapticFeedback.selectionClick();
                       ref.invalidate(conexionServidorProvider);
+                    },
+                  ),
+                  const SizedBox(width: 6),
+                  _CircleIconButton(
+                    icon: CupertinoIcons.person_crop_circle,
+                    tooltip: 'Mi Cuenta',
+                    onTap: () {
+                      HapticFeedback.lightImpact();
+                      widget.onCerrar?.call();
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => const CuentaScreen(),
+                        ),
+                      );
                     },
                   ),
                   const SizedBox(width: 6),
@@ -386,7 +402,9 @@ class _GarajeSidebarState extends ConsumerState<GarajeSidebar> {
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Text(
-                                      'Mi Plan · ${cupo.plan.label}',
+                                      cuenta?.esAdmin == true
+                                          ? 'Mi Plan · Admin (∞)'
+                                          : 'Mi Plan · ${cupo.plan.label}',
                                       style: theme.textTheme.bodySmall?.copyWith(
                                         fontWeight: FontWeight.w700,
                                         color: cm.textPrimary,
@@ -398,7 +416,7 @@ class _GarajeSidebarState extends ConsumerState<GarajeSidebar> {
                                                   cuenta.suscripcion!.fechaFin != null
                                               ? '${cuenta.email} · próximo cobro ${formatearFecha(cuenta.suscripcion!.fechaFin!)}'
                                               : '${cuenta.email} · ${cupo.maximo != null ? '${cupo.usados}/${cupo.maximo}' : '${cupo.usados}/∞'}')
-                                          : 'Sin cuenta · ${cupo.maximo != null ? '${cupo.usados}/${cupo.maximo} vehículo' : '${cupo.usados}'}',
+                                          : 'Sesión requerida',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: theme.textTheme.bodySmall?.copyWith(

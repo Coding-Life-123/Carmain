@@ -171,6 +171,8 @@ class CuentaUsuario {
     required this.id,
     required this.email,
     required this.nombre,
+    this.emailVerificado = false,
+    this.esAdmin = false,
     required this.plan,
     required this.ciclo,
     required this.vehiculoIds,
@@ -181,12 +183,14 @@ class CuentaUsuario {
   final String id;
   final String email;
   final String nombre;
+  final bool emailVerificado;
+  final bool esAdmin;
   final TipoPlanSuscripcion plan;
   final CicloFacturacion ciclo;
   final List<String> vehiculoIds;
   final EntitlementsPlan entitlements;
 
-  /// Suscripción de pago (Mercado Pago) si la cuenta tiene una.
+  /// Suscripción de pago (Mercado Pago / tienda) si la cuenta tiene una.
   final SuscripcionUsuario? suscripcion;
 
   factory CuentaUsuario.fromJson(Map<String, dynamic> json) {
@@ -197,6 +201,8 @@ class CuentaUsuario {
       id: (json['id'] as String?) ?? '',
       email: (json['email'] as String?) ?? '',
       nombre: (json['nombre'] as String?) ?? '',
+      emailVerificado: json['emailVerificado'] == true,
+      esAdmin: json['esAdmin'] == true,
       plan: plan,
       ciclo: CicloFacturacion.fromApi(json['ciclo'] as String?),
       vehiculoIds: ((json['vehiculoIds'] as List?) ?? const [])
@@ -215,6 +221,8 @@ class CuentaUsuario {
         'id': id,
         'email': email,
         'nombre': nombre,
+        'emailVerificado': emailVerificado,
+        if (esAdmin) 'esAdmin': true,
         'plan': plan.apiValue,
         'ciclo': ciclo.apiValue,
         'vehiculoIds': vehiculoIds,

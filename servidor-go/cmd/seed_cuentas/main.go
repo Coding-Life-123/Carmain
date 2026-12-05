@@ -47,6 +47,7 @@ func main() {
 	dbPath := flag.String("db", "data/cuentas.json", "Ruta al archivo JSON de cuentas")
 	outTxt := flag.String("out", "../credenciales_prueba.txt", "Ruta del archivo .txt de salida con credenciales")
 	reset := flag.Bool("reset", false, "Regenerar contraseñas aunque las cuentas ya existan")
+	adminPassFlag := flag.String("admin-pass", "", "Contraseña explícita (mín. 8 caracteres) para admin@carmain.app")
 	confirmar := flag.Bool("confirmar", false, "Confirmar explícitamente el uso de una BD no estándar (p. ej. producción)")
 	flag.Parse()
 
@@ -80,6 +81,7 @@ func main() {
 	emailBasico := "prueba.basico@carmain.app"
 	emailPlus := "prueba.plus@carmain.app"
 	emailTaller := "prueba.taller@carmain.app"
+	emailAdmin := "admin@carmain.app"
 
 	passGratis, err := obtenerORotarPass(emailGratis)
 	if err != nil {
@@ -96,6 +98,15 @@ func main() {
 	passTaller, err := obtenerORotarPass(emailTaller)
 	if err != nil {
 		log.Fatal(err)
+	}
+	var passAdmin string
+	if strings.TrimSpace(*adminPassFlag) != "" {
+		passAdmin = strings.TrimSpace(*adminPassFlag)
+	} else {
+		passAdmin, err = obtenerORotarPass(emailAdmin)
+		if err != nil {
+			log.Fatal(err)
+		}
 	}
 
 	asegurarSiFaltaOActualizar := func(email, pass, nombre, plan, ciclo string) cuentas.CuentaPublica {
@@ -115,10 +126,22 @@ func main() {
 	cBasico := asegurarSiFaltaOActualizar(emailBasico, passBasico, "Usuario Prueba Básico", cuentas.PlanBasico, cuentas.CicloAnual)
 	cPlus := asegurarSiFaltaOActualizar(emailPlus, passPlus, "Usuario Prueba Plus", cuentas.PlanPlus, cuentas.CicloAnual)
 	cTaller := asegurarSiFaltaOActualizar(emailTaller, passTaller, "Taller Prueba Pro", cuentas.PlanTallerPro, cuentas.CicloAnual)
+	cAdmin, err := store.AsegurarCuentaAdmin(emailAdmin, passAdmin, "Admin CarMain")
+	if err != nil {
+		log.Fatalf("Error creando cuenta admin %s: %v", emailAdmin, err)
+	}
 
 	contenido := strings.Join([]string{
 		"CarMain - Cuentas de Prueba (NO subir a Git)",
 		"==============================================",
+		"",
+		"=== CUENTA ADMINISTRADOR (SIN LÍMITES) ===",
+		"",
+		"0) ADMIN (vehículos, sesiones e IA ilimitados + todas las funciones)",
+		fmt.Sprintf("   Correo:     %s", cAdmin.Email),
+		fmt.Sprintf("   Contraseña: %s", passAdmin),
+		fmt.Sprintf("   Plan:       %s (esAdmin: true)", cAdmin.Plan),
+		fmt.Sprintf("   ID cuenta:  %s", cAdmin.ID),
 		"",
 		"=== CUENTAS PARA DUEÑOS ===",
 		"",

@@ -14,6 +14,7 @@ import '../../services/compras_tienda_service.dart';
 import '../../theme/ios_theme.dart';
 import '../../utils/formato.dart';
 import '../../widgets/ios_components.dart';
+import '../cuenta/cuenta_screen.dart';
 import 'cuenta_auth_sheet.dart';
 
 enum _SegmentoAudiencia { duenos, talleres }
@@ -331,6 +332,7 @@ class _PlanesScreenState extends ConsumerState<PlanesScreen> {
   }
 
   Future<void> _abrirAuth({bool registro = false}) async {
+    final estabaSinCuenta = ref.read(cuentaActualProvider) == null;
     final cuenta =
         await CuentaAuthSheet.mostrar(context, modoRegistro: registro);
     if (cuenta != null && mounted) {
@@ -339,6 +341,9 @@ class _PlanesScreenState extends ConsumerState<PlanesScreen> {
           content: Text('Sesión activa: ${cuenta.email} (${cuenta.plan.label})'),
         ),
       );
+      if (estabaSinCuenta) {
+        Navigator.of(context).popUntil((route) => route.isFirst);
+      }
     }
   }
 
@@ -616,7 +621,7 @@ class _PlanesScreenState extends ConsumerState<PlanesScreen> {
                                 ? (cuenta.nombre.isNotEmpty
                                     ? cuenta.nombre
                                     : cuenta.email)
-                                : 'Modo local (sin cuenta)',
+                                : 'Vista previa de planes',
                             style: theme.textTheme.titleSmall?.copyWith(
                               fontWeight: FontWeight.w700,
                             ),
@@ -625,7 +630,7 @@ class _PlanesScreenState extends ConsumerState<PlanesScreen> {
                           Text(
                             cuenta != null
                                 ? cuenta.email
-                                : 'Inicia sesión para gestionar tu plan',
+                                : 'Inicia sesión o crea tu cuenta para suscribirte',
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: cm.textSecondary,
                             ),
@@ -637,17 +642,19 @@ class _PlanesScreenState extends ConsumerState<PlanesScreen> {
                       padding: const EdgeInsets.symmetric(
                           horizontal: 10, vertical: 5),
                       decoration: BoxDecoration(
-                        color: cupo.plan == TipoPlanSuscripcion.gratis
+                        color: cupo.plan == TipoPlanSuscripcion.gratis &&
+                                cuenta?.esAdmin != true
                             ? cm.secondarySurface
                             : cm.accentTint,
                         borderRadius: BorderRadius.circular(20),
                       ),
                       child: Text(
-                        cupo.plan.label,
+                        cuenta?.esAdmin == true ? 'Admin (∞)' : cupo.plan.label,
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w700,
-                          color: cupo.plan == TipoPlanSuscripcion.gratis
+                          color: cupo.plan == TipoPlanSuscripcion.gratis &&
+                                  cuenta?.esAdmin != true
                               ? cm.textPrimary
                               : cm.accent,
                         ),
@@ -670,7 +677,7 @@ class _PlanesScreenState extends ConsumerState<PlanesScreen> {
                       child: Text(
                         cupo.maximo != null
                             ? 'Vehículos usados: ${cupo.usados} de ${cupo.maximo}'
-                            : 'Vehículos usados: ${cupo.usados}',
+                            : 'Vehículos usados: ${cupo.usados} (ilimitado)',
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: cm.textPrimary,
                           fontWeight: FontWeight.w600,
@@ -702,9 +709,20 @@ class _PlanesScreenState extends ConsumerState<PlanesScreen> {
                   Row(
                     children: [
                       Expanded(
-                        child: OutlinedButton(
-                          onPressed: () => _abrirAuth(registro: false),
-                          child: const Text('Cambiar cuenta'),
+                        child: OutlinedButton.icon(
+                          onPressed: () {
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => const CuentaScreen(),
+                              ),
+                            );
+                          },
+                          icon: const Icon(
+                            CupertinoIcons.person_crop_circle,
+                            size: 16,
+                          ),
+                          label: const Text('Mi Cuenta'),
                         ),
                       ),
                       const SizedBox(width: 10),
@@ -714,10 +732,8 @@ class _PlanesScreenState extends ConsumerState<PlanesScreen> {
                               .read(cuentaActualProvider.notifier)
                               .cerrarSesion();
                           if (context.mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                  content: Text('Sesión cerrada')),
-                            );
+                            Navigator.of(context)
+                                .popUntil((route) => route.isFirst);
                           }
                         },
                         child: Text(

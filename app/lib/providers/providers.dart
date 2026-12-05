@@ -161,6 +161,13 @@ final apiClientProvider = Provider<ApiClient>((ref) {
     baseUrl: ref.watch(servidorUrlProvider),
     apiKey: ref.watch(apiKeyEfectivaProvider),
     authToken: ref.watch(authTokenProvider),
+    onSesionExpirada: () {
+      if (ref.read(authTokenProvider) != null) {
+        ref.read(cuentaActualProvider.notifier).forzarExpiracionSesion(
+              'Tu sesión expiró o se cerró desde otro dispositivo. Inicia sesión nuevamente.',
+            );
+      }
+    },
   );
 });
 
